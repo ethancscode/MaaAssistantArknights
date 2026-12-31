@@ -139,6 +139,9 @@ std::optional<std::string> asst::AdbController::call_command(
 
     std::optional<int> exit_res;
 
+    if (need_exit() && m_platform_io->m_ignore_stop) {
+        timeout = (std::min)(timeout, AfterStopTimeoutMs);
+    }
     exit_res = m_platform_io->call_command(cmd, recv_by_socket, pipe_data, sock_data, timeout, start_time);
 
     if (!exit_res) {
@@ -170,7 +173,7 @@ std::optional<std::string> asst::AdbController::call_command(
     }
     // 直接 return，避免走到下面的 else if 里的 m_inited = false) 关闭 adb 连接，
     // 导致停止后再开始任务还需要重连一次
-    if (need_exit()) {
+    if (need_exit() && !m_platform_io->m_ignore_stop) {
         return std::nullopt;
     }
 
@@ -1100,6 +1103,24 @@ bool asst::AdbController::screencap(cv::Mat& image_payload, bool allow_reconnect
 
         return screencap_ret;
     }
+}
+
+bool asst::AdbController::screencap_after_stop(cv::Mat& image_payload)
+{
+    struct IgnoreStop
+    {
+        std::atomic_bool& flag;
+
+        explicit IgnoreStop(std::atomic_bool& ignore_stop) :
+            flag(ignore_stop)
+        {
+            flag = true;
+        }
+
+        ~IgnoreStop() { flag = false; }
+    } ignore_stop { m_platform_io->m_ignore_stop };
+
+    return screencap(image_payload);
 }
 
 asst::AdbController::ScreencapResult asst::AdbController::screencap(

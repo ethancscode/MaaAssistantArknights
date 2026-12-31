@@ -555,6 +555,17 @@ bool asst::Controller::screencap(bool allow_reconnect)
     return true;
 }
 
+bool asst::Controller::screencap_after_stop()
+{
+    CHECK_EXIST(m_controller, false);
+    std::unique_lock<std::shared_mutex> image_lock(m_image_mutex);
+    if (!m_controller->screencap_after_stop(m_cache_image)) {
+        return false;
+    }
+    m_preview_image.release();
+    return true;
+}
+
 bool asst::Controller::screencap_for_preview(bool allow_reconnect)
 {
     CHECK_EXIST(m_controller, false);

@@ -56,6 +56,10 @@ public:
 
     virtual bool screencap(cv::Mat& image_payload, bool allow_reconnect = false) = 0;
 
+    // After Stop a screenshot may fail, as adb commands are cut off. This one still works, for a task that must
+    // first leave the game in order.
+    virtual bool screencap_after_stop(cv::Mat& image_payload) { return screencap(image_payload); }
+
     // 预览只需要画面，不需要识别前的输入操作；无此区别的控制器沿用普通截图。
     virtual bool screencap_for_preview(cv::Mat& image_payload, bool allow_reconnect = false)
     {

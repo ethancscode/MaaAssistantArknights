@@ -115,7 +115,7 @@ std::optional<int> asst::PosixIO::call_command(
 
         if (timeout) {
             bool socket_ready = false;
-            while (!need_exit()) {
+            while (!need_exit() || m_ignore_stop) {
                 auto elapsed = duration_cast<milliseconds>(steady_clock::now() - start_time).count();
                 auto remaining = timeout - elapsed;
                 if (remaining <= 0) {

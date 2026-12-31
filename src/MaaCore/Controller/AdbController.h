@@ -88,6 +88,8 @@ public:
 
     virtual bool screencap(cv::Mat& image_payload, bool allow_reconnect = false) override;
 
+    virtual bool screencap_after_stop(cv::Mat& image_payload) override;
+
     virtual bool start_game(const std::string& client_type) override;
     virtual bool stop_game(const std::string& client_type) override;
 
@@ -245,6 +247,8 @@ protected:
     std::pair<int, int> m_last_screencap_size = { 0, 0 };
     // 分辨率被外部修改后置位：此后截图一律快速失败，任务随即停止，等待上层整体重连
     bool m_connection_expired = false;
+    // A hanging adb must not hold up a Stop for long.
+    static constexpr int64_t AfterStopTimeoutMs = 3000;
     bool m_support_socket = false;
     bool m_server_started = false;
     bool m_inited = false;

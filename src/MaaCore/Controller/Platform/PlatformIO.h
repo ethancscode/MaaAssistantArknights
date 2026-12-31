@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -39,6 +40,8 @@ public:
     virtual void release_adb(const std::string& adb_release, int64_t timeout = 20'000) = 0;
 
     bool m_support_socket = false;
+    // While set, commands run to their end although Stop was pressed.
+    std::atomic_bool m_ignore_stop = false;
 };
 
 class IOHandler
