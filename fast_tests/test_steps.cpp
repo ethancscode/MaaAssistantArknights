@@ -33,6 +33,12 @@ static std::vector<Release> releases(const std::vector<TouchStep>& steps)
             pressed_at = now;
             pos = step.pos;
             break;
+        case TouchStep::Type::Move:
+            if (!down) {
+                return {};
+            }
+            pos = step.pos;
+            break;
         case TouchStep::Type::Up:
             if (!down) {
                 return {};
@@ -54,6 +60,43 @@ static std::vector<Release> releases(const std::vector<TouchStep>& steps)
 static bool is_at(const Release& release, Pos pos)
 {
     return release.pos.x == pos.x && release.pos.y == pos.y;
+}
+
+static int test_frames_within()
+{
+    CHECK(frames_within(1000, 0.2, 34) == 5);
+    CHECK(frames_within(1000, 1.0, 34) == 29);
+    CHECK(frames_within(1000, 2.0, 34) == 58);
+    CHECK(frames_within(100, 0.2, 34) == 1);
+    return 0;
+}
+
+static int test_drag()
+{
+    static constexpr Pos From { 983, 655 };
+    static constexpr Pos To { 925, 392 };
+    const auto steps = drag(From, To, 150, 20);
+    const auto result = releases(steps);
+    CHECK(result.size() == 1 && result[0].at == 170 && result[0].held == 170 && is_at(result[0], To));
+
+    // Steady: about 5 ms between moves, each closer to the target, resting on it at the end.
+    CHECK(steps.front().type == TouchStep::Type::Down && steps.front().pos.y == From.y);
+    int moves = 0;
+    int last_y = From.y;
+    for (const auto& step : steps) {
+        if (step.type == TouchStep::Type::Move) {
+            ++moves;
+            CHECK(step.pos.y < last_y);
+            last_y = step.pos.y;
+        }
+    }
+    CHECK(moves == 30 && last_y == To.y);
+
+    const auto odd = releases(drag(From, To, 7, 0));
+    CHECK(odd.size() == 1 && odd[0].at == 7 && is_at(odd[0], To));
+    const auto instant = releases(drag(From, To, 0, 0));
+    CHECK(instant.size() == 1 && instant[0].at == 0 && is_at(instant[0], To));
+    return 0;
 }
 
 static int test_tap()
@@ -131,7 +174,8 @@ static int test_gap_for_frames()
 
 int main()
 {
-    for (auto test : { test_tap, test_frame_step, test_select_step, test_gap_for_frames }) {
+    for (auto test :
+         { test_tap, test_frames_within, test_drag, test_frame_step, test_select_step, test_gap_for_frames }) {
         if (int r = test()) {
             return r;
         }

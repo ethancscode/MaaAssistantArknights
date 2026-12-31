@@ -22,6 +22,12 @@ bool ControllerAPI::run_touch_steps(const std::vector<fast::TouchStep>& steps)
                 inject_input_event({ .type = InputEvent::Type::TOUCH_DOWN, .point = Point(step.pos.x, step.pos.y) }) &&
                 inject_input_event(commit);
             break;
+        case fast::TouchStep::Type::Move:
+            type = "Move";
+            sent =
+                inject_input_event({ .type = InputEvent::Type::TOUCH_MOVE, .point = Point(step.pos.x, step.pos.y) }) &&
+                inject_input_event(commit);
+            break;
         case fast::TouchStep::Type::Up:
             type = "Up";
             sent = inject_input_event(lift) && inject_input_event(commit);

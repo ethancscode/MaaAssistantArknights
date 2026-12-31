@@ -148,6 +148,9 @@ protected:
                 case fast::TouchStep::Type::Down:
                     str += down_cmd(step.pos.x, step.pos.y, 0);
                     break;
+                case fast::TouchStep::Type::Move:
+                    str += move_cmd(step.pos.x, step.pos.y, 0);
+                    break;
                 case fast::TouchStep::Type::Up:
                     str += up_cmd(0);
                     break;

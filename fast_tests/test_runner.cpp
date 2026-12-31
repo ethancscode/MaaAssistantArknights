@@ -318,6 +318,19 @@ static int test_stop_mid_chain()
     CHECK(run(during_pause, plain(2)) == Outcomes { NotRun, NotRun });
     CHECK(saw(during_pause, { "pause", "resume" }));
 
+    FakeGame failed_pause;
+    failed_pause.stop_on = { "pause" };
+    failed_pause.fails = { { "pause" } };
+    CHECK(run(failed_pause, plain(2)) == Outcomes { NotRun, NotRun });
+    CHECK(saw(failed_pause, { "pause", "resume" }));
+    CHECK(!failed_pause.paused);
+
+    FakeGame failed_resume;
+    failed_resume.stop_on = { "paused 0" };
+    failed_resume.fails = { { "resume" } };
+    CHECK(run(failed_resume, plain(2)) == Outcomes { Chained, NotRun });
+    CHECK(saw(failed_resume, { "pause", "can_run 0", "paused 0", "resume" }));
+
     FakeGame at_last;
     at_last.stop_on = { "paused 1" };
     CHECK(run(at_last, plain(2)) == Outcomes { Chained, Chained });
@@ -417,6 +430,14 @@ static int test_battle_ends_elsewhere()
         CHECK(saw(during_pause, { "pause" }));
     }
 
+    // The picture matches, but the battle ended while it was being compared.
+    auto until = plain(1);
+    until[0].until = until_spec();
+    FakeGame on_match;
+    on_match.end_on = { "matches" };
+    CHECK(run(on_match, until) == Outcomes { NotRun });
+    CHECK(saw(on_match, { "pause", "matches" }));
+
     FakeGame after_action;
     after_action.end_on = { "paused 0" };
     CHECK(run(after_action, plain(2)) == Outcomes { Chained, NotRun });
@@ -486,6 +507,14 @@ static int test_always_resumes()
     return 0;
 }
 
+static int test_outcome_names()
+{
+    CHECK(std::string(outcome_name(Chained)) == "Chained");
+    CHECK(std::string(outcome_name(FellBack)) == "FellBack");
+    CHECK(std::string(outcome_name(NotRun)) == "NotRun");
+    return 0;
+}
+
 int main()
 {
     for (auto test : { test_three_actions_one_pause,
@@ -506,7 +535,8 @@ int main()
                        test_battle_ends_while_stepping,
                        test_battle_ends_elsewhere,
                        test_battle_end_and_stop_together,
-                       test_always_resumes }) {
+                       test_always_resumes,
+                       test_outcome_names }) {
         if (int r = test()) {
             return r;
         }

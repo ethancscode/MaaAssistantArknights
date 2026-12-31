@@ -61,6 +61,19 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
     return game.can_run(index) && game.run_paused(index) ? InPause::Done : InPause::Failed;
 }
 
+const char* outcome_name(ActionOutcome outcome)
+{
+    switch (outcome) {
+    case ActionOutcome::Chained:
+        return "Chained";
+    case ActionOutcome::FellBack:
+        return "FellBack";
+    case ActionOutcome::NotRun:
+        return "NotRun";
+    }
+    return "Unknown";
+}
+
 std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const std::vector<FastFields>& fields)
 {
     std::vector<ActionOutcome> outcomes(range.end - range.begin, ActionOutcome::NotRun);

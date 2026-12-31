@@ -52,8 +52,11 @@ enum class ActionOutcome
     NotRun,   // Stop, the battle ended, or the game would not resume
 };
 
+const char* outcome_name(ActionOutcome outcome);
+
 // Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
 // Returns one outcome per action in the range, in order. An empty range touches nothing.
-// The game is left running unless the battle is over or resume() fails.
+// The game is left running unless the battle is over, resume() fails or the game throws. No exception is caught
+// here, so the caller needs a scope guard that resumes the game on every exit.
 std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const std::vector<FastFields>& fields);
 } // namespace asst::fast
