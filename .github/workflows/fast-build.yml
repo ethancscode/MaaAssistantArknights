@@ -1,0 +1,24 @@
+# Starts the Release Pipeline for a tagged commit, so a build can be requested by pushing
+# a tag named fast-ci-<anything>. The built version is that commit.
+name: Start Fast Battle Build
+
+on:
+  push:
+    tags:
+      - "fast-ci-*"
+
+permissions:
+  actions: write
+
+jobs:
+  start:
+    name: Start Fast Battle Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Start the Release Pipeline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run ci.yml --ref "$GITHUB_REF_NAME"
