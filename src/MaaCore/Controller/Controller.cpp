@@ -493,7 +493,7 @@ cv::Mat asst::Controller::get_image(bool raw)
         return {};
     }
 
-    screencap_or_reconnect();
+    screencap_or_reconnect(__FUNCTION__);
 
     if (raw) {
         std::shared_lock<std::shared_mutex> image_lock(m_image_mutex);
@@ -504,7 +504,7 @@ cv::Mat asst::Controller::get_image(bool raw)
     return get_resized_image_cache();
 }
 
-bool asst::Controller::screencap_or_reconnect()
+bool asst::Controller::screencap_or_reconnect(const std::string& caller, int64_t* reconnect_ms)
 {
     // 有些模拟器adb偶尔会莫名其妙截图失败，多试几次
     static constexpr int MaxTryCount = 20;
@@ -519,11 +519,16 @@ bool asst::Controller::screencap_or_reconnect()
         }
     }
     while (!success && !need_exit()) {
+        const auto start = std::chrono::steady_clock::now();
         if (screencap(true)) {
+            if (reconnect_ms) {
+                const auto cost = std::chrono::steady_clock::now() - start;
+                *reconnect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(cost).count();
+            }
             success = true;
             break;
         }
-        Log.error(__FUNCTION__, "screencap failed!");
+        Log.error(caller, "screencap failed!");
         json::value info = json::object {
             { "uuid", m_uuid },
             { "what", "ScreencapFailed" },

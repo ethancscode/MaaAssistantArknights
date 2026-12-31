@@ -71,7 +71,13 @@ struct FakeGame : IChainGame
 
     bool stop_requested() override { return stopped; }
 
-    bool connection_lost() override { return lost; }
+    bool lost_control() override { return lost; }
+
+    void give_up() override
+    {
+        calls.push_back("give_up");
+        lost = true;
+    }
 
 private:
     int count(const std::string& call) const
@@ -341,6 +347,22 @@ static int test_connection_lost()
     return 0;
 }
 
+// The button stays covered, though screenshots work and nobody presses Stop.
+static int test_never_resumes()
+{
+    FakeGame game;
+    for (int nth = 1; nth <= 100; ++nth) {
+        game.fails.push_back({ "resume", nth });
+    }
+    CHECK(run(game, plain(1)) == Outcomes { Chained });
+    CHECK(game.calls.back() == "give_up" && game.calls.size() == 3 + 15 + 1);
+
+    // The guard's try after that is a single one.
+    CHECK(!resume_surely(game));
+    CHECK(game.calls.size() == 3 + 15 + 1 + 1);
+    return 0;
+}
+
 static int test_stop_before_start()
 {
     FakeGame game;
@@ -575,6 +597,7 @@ int main()
                        test_resume_fails,
                        test_resume_gives_up,
                        test_connection_lost,
+                       test_never_resumes,
                        test_stop_before_start,
                        test_stop_mid_chain,
                        test_stop_while_stepping,

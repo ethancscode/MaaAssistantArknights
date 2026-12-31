@@ -25,6 +25,7 @@ public:
     virtual int64_t now_ms() = 0;
     virtual bool in_battle() = 0; // as of the last look
     virtual bool stop_requested() = 0;
+    virtual bool lost_control() = 0; // nothing can be done about the game any more
 };
 
 // A second tap undoes the first, so it taps only when the icon shows the wrong state, and believes an icon
@@ -34,11 +35,12 @@ class PauseControl
 public:
     PauseControl(IPauseScreen& screen, int retry_ms, int limit_ms);
 
-    // True once the screen shows a paused game. Gives up on Stop, at the end of the battle and after limit_ms.
+    // True once the screen shows a paused game. Gives up on Stop, at the end of the battle, when control is lost
+    // and after limit_ms.
     bool pause();
 
     // True once the screen shows a running game. Goes on after Stop. If no screenshot can be taken, it taps once
-    // if the game was last known to be paused, and returns false.
+    // if the game was last known to be paused, and returns false. Otherwise gives up like pause().
     bool resume();
 
     // Tell it about every other touch sequence that presses the pause button, always an even number of times.
@@ -57,6 +59,7 @@ private:
     int m_retry_ms = 0;
     int m_limit_ms = 0;
     PauseIcon m_expected = PauseIcon::Hidden; // Hidden means unknown
+    bool m_covered = false;                   // the last look that worked showed no icon
     bool m_touched = false;
     int64_t m_touched_at = 0;
 };

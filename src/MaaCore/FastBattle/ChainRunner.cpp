@@ -12,7 +12,7 @@ enum class InPause
 
 static bool must_quit(IChainGame& game)
 {
-    return !game.in_battle() || game.stop_requested() || game.connection_lost();
+    return !game.in_battle() || game.stop_requested() || game.lost_control();
 }
 
 static InPause step_paused(IChainGame& game, int frames)
@@ -63,15 +63,20 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
 
 bool resume_surely(IChainGame& game)
 {
-    while (true) {
+    // A try takes up to about 5 s, so this is more than a minute.
+    static constexpr int MaxTries = 15;
+
+    for (int tries = 0; tries < MaxTries; ++tries) {
         const bool last_try = game.stop_requested();
         if (game.resume()) {
             return true;
         }
-        if (last_try || !game.in_battle() || game.connection_lost()) {
+        if (last_try || !game.in_battle() || game.lost_control()) {
             return false;
         }
     }
+    game.give_up();
+    return false;
 }
 
 const char* outcome_name(ActionOutcome outcome)

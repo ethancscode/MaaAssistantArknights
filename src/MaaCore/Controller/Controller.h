@@ -72,7 +72,8 @@ public:
     cv::Mat get_preview_image_cache() const;
     bool screencap(bool allow_reconnect = false);
     // Tries repeatedly, then reconnects. If that fails too, reports it, leaves a blank picture and returns false.
-    bool screencap_or_reconnect();
+    // caller is named in the log. reconnect_ms gets the time spent on a successful reconnect.
+    bool screencap_or_reconnect(const std::string& caller, int64_t* reconnect_ms = nullptr);
     bool screencap_after_stop();
     bool screencap_for_preview(bool allow_reconnect = false);
 

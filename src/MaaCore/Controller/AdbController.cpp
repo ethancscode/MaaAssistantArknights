@@ -140,7 +140,8 @@ std::optional<std::string> asst::AdbController::call_command(
     std::optional<int> exit_res;
 
     if (need_exit() && m_platform_io->m_ignore_stop) {
-        timeout = (std::min)(timeout, AfterStopTimeoutMs);
+        const auto left = duration_cast<milliseconds>(m_after_stop_until.load() - start_time).count();
+        timeout = std::clamp<int64_t>(left, 1, timeout);
     }
     exit_res = m_platform_io->call_command(cmd, recv_by_socket, pipe_data, sock_data, timeout, start_time);
 
@@ -1119,6 +1120,8 @@ bool asst::AdbController::screencap_after_stop(cv::Mat& image_payload)
 
         ~IgnoreStop() { flag = false; }
     } ignore_stop { m_platform_io->m_ignore_stop };
+
+    m_after_stop_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(AfterStopTimeoutMs);
 
     return screencap(image_payload);
 }

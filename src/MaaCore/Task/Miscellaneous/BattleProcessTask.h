@@ -6,6 +6,7 @@
 #include "Common/AsstTypes.h"
 #include "Config/Miscellaneous/TilePack.h"
 #include "FastBattle/ChainRunner.h"
+#include "FastBattle/ScreenWait.h"
 
 namespace asst
 {
@@ -71,7 +72,10 @@ protected:
     std::unordered_map</*group*/ battle::OperNameTag, /*oper*/ battle::OperNameTag> m_oper_in_group;
 
     bool m_in_bullet_time = false;
-    bool m_connection_lost = false; // seen by a fast chain, which ends the strategy
+    // For fast chains. Losing control ends the strategy: the connection is gone, or the game would not resume.
+    bool m_lost_control = false;
+    static constexpr int AfterStopLimitMs = 7000;
+    fast::StopLimit m_stop_limit { AfterStopLimitMs };
     bool m_need_to_wait_until_end = false;
     std::shared_ptr<std::unordered_map<battle::OperNameTag, std::string>> m_formation_ptr = nullptr;
 };

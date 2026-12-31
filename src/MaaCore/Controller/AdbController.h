@@ -247,8 +247,9 @@ protected:
     std::pair<int, int> m_last_screencap_size = { 0, 0 };
     // 分辨率被外部修改后置位：此后截图一律快速失败，任务随即停止，等待上层整体重连
     bool m_connection_expired = false;
-    // A hanging adb must not hold up a Stop for long.
+    // A hanging adb must not hold up a Stop for long. One screenshot can take several commands.
     static constexpr int64_t AfterStopTimeoutMs = 3000;
+    std::atomic<std::chrono::steady_clock::time_point> m_after_stop_until {};
     bool m_support_socket = false;
     bool m_server_started = false;
     bool m_inited = false;

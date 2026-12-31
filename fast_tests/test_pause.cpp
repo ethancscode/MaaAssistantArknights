@@ -22,11 +22,13 @@ struct FakeScreen : IPauseScreen
     bool hidden = false; // the icon is covered
     int battle_ms = 1'000'000;
     int stop_ms = 1'000'000;
+    int lost_ms = 1'000'000;
+    int look_ms = 10;
     int taps = 0;
 
     std::optional<PauseIcon> look() override
     {
-        now += 10;
+        now += look_ms;
         if (blind) {
             return std::nullopt;
         }
@@ -56,6 +58,8 @@ struct FakeScreen : IPauseScreen
     bool in_battle() override { return now < battle_ms; }
 
     bool stop_requested() override { return now >= stop_ms; }
+
+    bool lost_control() override { return now >= lost_ms; }
 
 private:
     bool m_before = false;
@@ -263,6 +267,47 @@ static int test_pressed_by_other_code()
     return 0;
 }
 
+// A hanging adb: every screenshot fails, and takes as long as pause and resume may take altogether.
+static int test_blind_and_slow()
+{
+    FakeScreen screen;
+    PauseControl control(screen, Retry, Limit);
+    CHECK(control.pause());
+    screen.blind = true;
+    screen.look_ms = Limit;
+    const int64_t start = screen.now;
+    CHECK(!control.resume());
+    CHECK(!screen.paused && screen.taps == 2);
+    CHECK(screen.now - start <= 2 * Limit);
+    CHECK(!control.resume() && screen.taps == 2);
+    return 0;
+}
+
+static int test_lost_control()
+{
+    // One tap at once, if the game is known to be paused.
+    FakeScreen screen;
+    PauseControl control(screen, Retry, Limit);
+    CHECK(control.pause());
+    screen.blind = true;
+    screen.lost_ms = 0;
+    CHECK(!control.resume() && !screen.paused && screen.taps == 2);
+    const int64_t start = screen.now;
+    CHECK(!control.resume() && !control.pause() && screen.taps == 2);
+    CHECK(screen.now - start <= 20);
+
+    // Not while the button is covered.
+    FakeScreen covered;
+    PauseControl other(covered, Retry, Limit);
+    CHECK(other.pause());
+    covered.hidden = true;
+    covered.lost_ms = 0;
+    CHECK(!other.resume() && covered.taps == 1);
+    covered.blind = true;
+    CHECK(!other.resume() && covered.taps == 1);
+    return 0;
+}
+
 int main()
 {
     for (auto test : { test_pause_and_resume,
@@ -277,7 +322,9 @@ int main()
                        test_hidden_icon,
                        test_battle_end,
                        test_after_a_step,
-                       test_pressed_by_other_code }) {
+                       test_pressed_by_other_code,
+                       test_blind_and_slow,
+                       test_lost_control }) {
         if (int r = test()) {
             return r;
         }

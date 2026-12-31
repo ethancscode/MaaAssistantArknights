@@ -21,9 +21,6 @@ static constexpr double SlowedSpeed = 0.2;
 static constexpr int LookIntervalMs = 16;
 static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
-// The camera takes up to about half a second. Views further apart than this are compared to see it rest.
-static constexpr int SettleIntervalMs = 60;
-static constexpr int SettleLimitMs = 600;
 static constexpr int MaxStepGapMs = 1000;
 
 static asst::fast::Pos to_pos(const asst::Point& point)
@@ -89,20 +86,20 @@ bool asst::FastBattleGame::refresh_image()
 {
     const auto ctrler = m_task.ctrler();
 
+    if (lost_control()) {
+        return false; // reported already
+    }
     // Not get_image(): after Stop that returns the old picture.
     if (stop_requested()) {
         return ctrler->screencap_after_stop();
     }
-    if (connection_lost()) {
-        return false; // reported already
-    }
-    if (ctrler->screencap_or_reconnect()) {
+    if (ctrler->screencap_or_reconnect(__FUNCTION__, &m_reconnect_ms)) {
         return true;
     }
     // It also fails when Stop cuts it short, and then the connection may be fine.
     if (!stop_requested()) {
         LogError << __FUNCTION__ << "| connection lost";
-        m_task.m_connection_lost = true;
+        m_task.m_lost_control = true;
     }
     return false;
 }
@@ -155,41 +152,42 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
 std::optional<asst::FastBattleGame::Screen>
     asst::FastBattleGame::wait_screen(const std::function<bool(const Screen&)>& wanted, int timeout_ms)
 {
-    int64_t start = now_ms();
-    cv::Mat previous;
-    int64_t previous_at = 0;
-    int64_t wanted_since = 0;
+    struct Waiter final : fast::IWaitScreen
+    {
+        FastBattleGame& game;
+        const std::function<bool(const Screen&)>& wanted;
+        std::optional<Screen> screen;
+        cv::Mat kept;
 
-    while (true) {
-        const int64_t asked_at = now_ms();
-        auto screen = take_screen();
-        if (!in_battle() || (stop_requested() && !m_resuming)) {
-            return std::nullopt;
+        Waiter(FastBattleGame& g, const std::function<bool(const Screen&)>& w) :
+            game(g),
+            wanted(w)
+        {
         }
-        const int64_t now = now_ms();
-        if (now - asked_at >= timeout_ms) {
-            start = now; // it had to reconnect, which must not use up the wait
+
+        Look look() override
+        {
+            game.m_reconnect_ms = 0;
+            screen = game.take_screen();
+            return { .taken = screen.has_value(),
+                     .wanted = screen && wanted(*screen),
+                     .reconnect_ms = game.m_reconnect_ms };
         }
-        if (!screen || !wanted(*screen)) {
-            previous.release();
-        }
-        else if (previous.empty()) {
-            previous = screen->image;
-            previous_at = wanted_since = now;
-        }
-        else if (now - previous_at >= SettleIntervalMs) {
-            // Skill effects can move forever, but the camera does not.
-            if (now - wanted_since >= SettleLimitMs ||
-                fast::same_view(to_picture(previous), to_picture(screen->image))) {
-                return screen;
-            }
-            previous = screen->image;
-            previous_at = now;
-        }
-        if (now - start >= timeout_ms) {
-            return std::nullopt;
-        }
-    }
+
+        void keep() override { kept = screen->image; }
+
+        bool still() override { return fast::same_view(to_picture(kept), to_picture(screen->image)); }
+
+        int64_t now_ms() override { return game.now_ms(); }
+
+        bool in_battle() override { return game.in_battle(); }
+
+        bool stop_requested() override { return game.stop_requested(); }
+
+        bool lost_control() override { return game.lost_control(); }
+    } waiter(*this, wanted);
+
+    return fast::wait_until_still(waiter, timeout_ms, m_resuming) ? std::move(waiter.screen) : std::nullopt;
 }
 
 std::optional<asst::fast::PauseIcon> asst::FastBattleGame::look()
@@ -225,9 +223,15 @@ bool asst::FastBattleGame::stop_requested()
     return m_task.need_exit();
 }
 
-bool asst::FastBattleGame::connection_lost()
+bool asst::FastBattleGame::lost_control()
 {
-    return m_task.m_connection_lost;
+    return m_task.m_lost_control || m_task.m_stop_limit.over(stop_requested(), now_ms());
+}
+
+void asst::FastBattleGame::give_up()
+{
+    LogError << __FUNCTION__ << "| the game does not resume, end the strategy";
+    m_task.m_lost_control = true;
 }
 
 // ———————————————— input ————————————————
