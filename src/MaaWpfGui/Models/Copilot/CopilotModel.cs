@@ -48,6 +48,12 @@ public class CopilotModel : CopilotBase
     [JsonProperty("difficulty")]
     public DifficultyFlags Difficulty { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether fast battle input is on. Optional, false by default.
+    /// </summary>
+    [JsonProperty("fast_input")]
+    public bool FastInput { get; set; }
+
     public List<CopilotOutput> Output()
     {
         var output = new List<CopilotOutput>();
@@ -390,6 +396,51 @@ public class CopilotModel : CopilotBase
         /// </summary>
         [JsonProperty("doc_color")]
         public string? DocColor { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether this runs in the same pause as the action before. Needs fast_input.
+        /// </summary>
+        [JsonProperty("chain")]
+        public bool Chain { get; set; }
+
+        /// <summary>
+        /// Gets or sets the number of game frames to step before acting. Optional, 0 by default. Needs fast_input.
+        /// </summary>
+        [JsonProperty("advance")]
+        public int Advance { get; set; }
+
+        /// <summary>
+        /// Gets or sets the screen picture to wait for before acting. Optional. Needs fast_input.
+        /// </summary>
+        [JsonProperty("until")]
+        public UntilCondition? Until { get; set; }
+    }
+
+    public class UntilCondition
+    {
+        /// <summary>
+        /// Gets or sets the area to compare, [x, y, w, h] in 1280x720 pixels.
+        /// </summary>
+        [JsonProperty("rect")]
+        public List<int>? Rect { get; set; }
+
+        /// <summary>
+        /// Gets or sets the picture of that area, as base64 PNG.
+        /// </summary>
+        [JsonProperty("image")]
+        public string? Image { get; set; }
+
+        /// <summary>
+        /// Gets or sets the match threshold, 0 to 1. Core uses 0.9 if unset.
+        /// </summary>
+        [JsonProperty("threshold")]
+        public double? Threshold { get; set; }
+
+        /// <summary>
+        /// Gets or sets the most frames to step while waiting. Core uses 60 if unset.
+        /// </summary>
+        [JsonProperty("max_frames")]
+        public int? MaxFrames { get; set; }
     }
 
     public class Requirements

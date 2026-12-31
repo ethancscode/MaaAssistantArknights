@@ -1,0 +1,207 @@
+#include <algorithm>
+#include <cmath>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "../src/MaaCore/FastBattle/FastFields.h"
+#include "check.h"
+
+using namespace asst::fast;
+
+static std::vector<FastActionView> views(std::initializer_list<bool> chains)
+{
+    std::vector<FastActionView> result;
+    for (bool chain : chains) {
+        FastActionView view { FastKind::Deploy, {}, false, false };
+        view.fast.chain = chain;
+        result.push_back(view);
+    }
+    return result;
+}
+
+static UntilSpec until_spec()
+{
+    UntilSpec spec;
+    spec.png = { 1, 2, 3 };
+    spec.x = 10;
+    spec.y = 20;
+    spec.w = 30;
+    spec.h = 40;
+    return spec;
+}
+
+// The error must exist and name this action.
+static bool fails_at(const std::optional<std::string>& error, size_t index)
+{
+    return error && error->find("action " + std::to_string(index) + ":") != std::string::npos;
+}
+
+static int test_valid()
+{
+    auto chain = views({ false, true, true });
+    chain[0].has_trigger = true;
+    chain[0].has_delay = true;
+    chain[1].kind = FastKind::Skill;
+    chain[2].kind = FastKind::Retreat;
+    chain[0].fast.advance = 3;
+    chain[1].fast.advance = 1;
+    chain[2].fast.until = until_spec();
+    CHECK(!validate_fast(true, chain));
+
+    // Old strategy: none of the new fields, with and without fast_input.
+    auto old = views({ false, false });
+    old[0].kind = FastKind::Other;
+    old[1].has_trigger = true;
+    old[1].has_delay = true;
+    CHECK(!validate_fast(false, old));
+    CHECK(!validate_fast(true, old));
+    CHECK(!validate_fast(false, {}));
+    return 0;
+}
+
+static int test_chain_rules()
+{
+    CHECK(fails_at(validate_fast(true, views({ true })), 0));
+
+    auto other = views({ false, false, true });
+    other[2].kind = FastKind::Other;
+    CHECK(fails_at(validate_fast(true, other), 2));
+
+    auto after_other = views({ false, false, true });
+    after_other[1].kind = FastKind::Other;
+    CHECK(fails_at(validate_fast(true, after_other), 2));
+
+    auto triggered = views({ false, true });
+    triggered[1].has_trigger = true;
+    CHECK(fails_at(validate_fast(true, triggered), 1));
+
+    auto delayed = views({ false, true });
+    delayed[1].has_delay = true;
+    CHECK(fails_at(validate_fast(true, delayed), 1));
+    return 0;
+}
+
+static int test_needs_fast_input()
+{
+    CHECK(fails_at(validate_fast(false, views({ false, true })), 1));
+
+    auto advance = views({ false, false });
+    advance[1].fast.advance = 2;
+    CHECK(fails_at(validate_fast(false, advance), 1));
+
+    auto until = views({ false });
+    until[0].fast.until = until_spec();
+    CHECK(fails_at(validate_fast(false, until), 0));
+    return 0;
+}
+
+static int test_advance_and_until()
+{
+    auto negative = views({ false });
+    negative[0].fast.advance = -1;
+    CHECK(fails_at(validate_fast(true, negative), 0));
+
+    auto advance_other = views({ false, false });
+    advance_other[1].kind = FastKind::Other;
+    advance_other[1].fast.advance = 1;
+    CHECK(fails_at(validate_fast(true, advance_other), 1));
+
+    auto until_other = views({ false });
+    until_other[0].kind = FastKind::Other;
+    until_other[0].fast.until = until_spec();
+    CHECK(fails_at(validate_fast(true, until_other), 0));
+    return 0;
+}
+
+static std::optional<std::string> validate_until(const UntilSpec& spec)
+{
+    auto actions = views({ false, false });
+    actions[1].fast.until = spec;
+    return validate_fast(true, actions);
+}
+
+static int test_until_values()
+{
+    auto spec = until_spec();
+    spec.max_frames = 0;
+    CHECK(fails_at(validate_until(spec), 1));
+
+    for (double threshold : { -0.1, 1.1, std::nan("") }) {
+        spec = until_spec();
+        spec.threshold = threshold;
+        CHECK(fails_at(validate_until(spec), 1));
+    }
+    for (double threshold : { 0.0, 1.0 }) {
+        spec = until_spec();
+        spec.threshold = threshold;
+        CHECK(!validate_until(spec));
+    }
+
+    spec = until_spec();
+    spec.png.clear();
+    CHECK(fails_at(validate_until(spec), 1));
+
+    struct Area
+    {
+        int x, y, w, h;
+    };
+
+    const Area bad[] = {
+        { 0, 0, 0, 10 },    { 0, 0, 10, 0 },   { 0, 0, -5, 10 },        { 0, 0, 10, -5 },
+        { -1, 0, 10, 10 },  { 0, -1, 10, 10 }, { 1271, 0, 10, 10 },     { 0, 711, 10, 10 },
+        { 2000, 0, 10, 10 }, { 0, 0, 1281, 1 }, { 1, 0, 2147483647, 1 },
+    };
+    for (const auto& area : bad) {
+        spec = until_spec();
+        spec.x = area.x;
+        spec.y = area.y;
+        spec.w = area.w;
+        spec.h = area.h;
+        CHECK(fails_at(validate_until(spec), 1));
+    }
+
+    spec = until_spec();
+    spec.x = 0;
+    spec.y = 0;
+    spec.w = 1280;
+    spec.h = 720;
+    CHECK(!validate_until(spec));
+    return 0;
+}
+
+static int test_group_chains()
+{
+    CHECK(group_chains(views({ false, true, true, false })) == (std::vector<ChainRange> { { 0, 3 }, { 3, 4 } }));
+    CHECK(group_chains(views({ false, false })) == (std::vector<ChainRange> { { 0, 1 }, { 1, 2 } }));
+    CHECK(group_chains(views({ false, false, true })) == (std::vector<ChainRange> { { 0, 1 }, { 1, 3 } }));
+    CHECK(group_chains({}).empty());
+    return 0;
+}
+
+static int test_base64()
+{
+    using Bytes = std::vector<uint8_t>;
+    CHECK(decode_base64("TUFB") == (Bytes { 'M', 'A', 'A' }));
+    CHECK(decode_base64("TUE=") == (Bytes { 'M', 'A' }));
+    CHECK(decode_base64("TQ==") == (Bytes { 'M' }));
+    CHECK(decode_base64("+/8A") == (Bytes { 0xFB, 0xFF, 0x00 }));
+    CHECK(decode_base64("TUFBTQ==") == (Bytes { 'M', 'A', 'A', 'M' }));
+    CHECK(decode_base64("") == Bytes {});
+
+    for (const char* text : { "T*FB", "TUF", "TUFBT", "TQ=", "T===", "====", "TQ=A", "TQ==TUFB", "TU-_", "TU B",
+                              "TUFB\n" }) {
+        CHECK(!decode_base64(text));
+    }
+    return 0;
+}
+
+int main()
+{
+    for (auto test : { test_valid, test_chain_rules, test_needs_fast_input, test_advance_and_until,
+                       test_until_values, test_group_chains, test_base64 }) {
+        if (int r = test()) {
+            return r;
+        }
+    }
+}

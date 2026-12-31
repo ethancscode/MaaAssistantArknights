@@ -10,6 +10,91 @@
 using namespace asst::battle;
 using namespace asst::battle::copilot;
 
+// Reads an action's "until" object. On failure returns the reason.
+static std::optional<std::string> parse_until(const json::value& json, asst::fast::UntilSpec& until)
+{
+    if (!json.is_object()) {
+        return "until must be an object";
+    }
+
+    if (!json.contains("image") || !json.at("image").is_string()) {
+        return "until.image must be a base64 string";
+    }
+    auto png = asst::fast::decode_base64(json.at("image").as_string());
+    if (!png) {
+        return "until.image is not valid base64";
+    }
+    until.png = std::move(*png);
+
+    if (!json.contains("rect") || !json.at("rect").is_array() || json.at("rect").as_array().size() != 4) {
+        return "until.rect must be an array of four integers [x, y, w, h]";
+    }
+    const auto& rect = json.at("rect").as_array();
+    for (size_t i = 0; i < 4; ++i) {
+        if (!rect[i].is<int>()) {
+            return "until.rect must be an array of four integers [x, y, w, h]";
+        }
+    }
+    until.x = rect[0].as_integer();
+    until.y = rect[1].as_integer();
+    until.w = rect[2].as_integer();
+    until.h = rect[3].as_integer();
+
+    if (json.contains("threshold")) {
+        if (!json.at("threshold").is_number()) {
+            return "until.threshold must be a number";
+        }
+        until.threshold = json.at("threshold").as_double();
+    }
+    if (json.contains("max_frames")) {
+        if (!json.at("max_frames").is<int>()) {
+            return "until.max_frames must be an integer";
+        }
+        until.max_frames = json.at("max_frames").as_integer();
+    }
+    return std::nullopt;
+}
+
+// Reads an action's chain, advance and until. On failure returns the reason.
+// Only the types are checked here; the rules are in asst::fast::validate_fast.
+static std::optional<std::string> parse_fast_fields(const json::value& json, asst::fast::FastFields& fast)
+{
+    if (json.contains("chain")) {
+        if (!json.at("chain").is_boolean()) {
+            return "chain must be true or false";
+        }
+        fast.chain = json.at("chain").as_boolean();
+    }
+    if (json.contains("advance")) {
+        if (!json.at("advance").is<int>()) {
+            return "advance must be an integer";
+        }
+        fast.advance = json.at("advance").as_integer();
+    }
+    if (json.contains("until")) {
+        asst::fast::UntilSpec until;
+        if (auto error = parse_until(json.at("until"), until)) {
+            return error;
+        }
+        fast.until = std::move(until);
+    }
+    return std::nullopt;
+}
+
+static asst::fast::FastKind fast_kind(ActionType type)
+{
+    switch (type) {
+    case ActionType::Deploy:
+        return asst::fast::FastKind::Deploy;
+    case ActionType::UseSkill:
+        return asst::fast::FastKind::Skill;
+    case ActionType::Retreat:
+        return asst::fast::FastKind::Retreat;
+    default:
+        return asst::fast::FastKind::Other;
+    }
+}
+
 void asst::CopilotConfig::clear()
 {
     m_data = decltype(m_data)();
@@ -28,7 +113,14 @@ bool asst::CopilotConfig::parse(const json::value& json)
     else {
         return false;
     }
-    if (auto actions = parse_actions(json)) {
+    if (auto opt = json.find("fast_input")) {
+        if (!opt->is_boolean()) {
+            LogError << __FUNCTION__ << "| 'fast_input' must be true or false";
+            return false;
+        }
+        m_data.fast_input = opt->as_boolean();
+    }
+    if (auto actions = parse_actions(json, m_data.fast_input)) {
         m_data.actions = std::move(*actions);
     }
     else {
@@ -193,11 +285,23 @@ std::optional<asst::battle::copilot::OperUsageGroups> asst::CopilotConfig::parse
     return groups;
 }
 
-std::optional<std::vector<asst::battle::copilot::Action>> asst::CopilotConfig::parse_actions(const json::value& json)
+std::optional<std::vector<asst::battle::copilot::Action>>
+    asst::CopilotConfig::parse_actions(const json::value& json, bool fast_input)
 {
     LogTraceFunction;
 
+    // Callers that do not pass fast_input cannot run it, so they must not accept it.
+    if (!fast_input) {
+        if (auto opt = json.find("fast_input"); opt && !(opt->is_boolean() && !opt->as_boolean())) {
+            LogError << __FUNCTION__ << "| 'fast_input' is not supported here";
+            return std::nullopt;
+        }
+    }
+
     std::vector<battle::copilot::Action> actions_list;
+    // One entry per element of "actions", including ignored ones, so that indices match the file
+    // and a chain cannot silently join across an ignored action.
+    std::vector<asst::fast::FastActionView> fast_views;
 
     for (const auto& action_info : json.at("actions").as_array()) {
         Action action;
@@ -292,6 +396,12 @@ std::optional<std::vector<asst::battle::copilot::Action>> asst::CopilotConfig::p
             { "SETUNITLOCATION", ActionType::SetUnitLocation },
             { "设置单位坐标", ActionType::SetUnitLocation },
         };
+
+        auto& fast_view = fast_views.emplace_back();
+        if (auto error = parse_fast_fields(action_info, fast_view.fast)) {
+            LogError << __FUNCTION__ << "| action" << fast_views.size() - 1 << ":" << *error;
+            return std::nullopt;
+        }
 
         std::string type_str = action_info.get("type", "Deploy");
 
@@ -445,7 +555,18 @@ std::optional<std::vector<asst::battle::copilot::Action>> asst::CopilotConfig::p
         action.elapsed_time = action_info.get("elapsed_time", 0);
         // ————————————————————————————————————————————————————————————————
 
+        fast_view.kind = fast_kind(action.type);
+        fast_view.has_trigger = action.kills != 0 || action.costs != 0 || action.cost_changes != 0 ||
+                                action.cooling >= 0 || action.elapsed_time != 0;
+        fast_view.has_delay = action.pre_delay != 0 || action.post_delay != 0;
+        action.fast = fast_view.fast;
+
         actions_list.emplace_back(std::move(action));
+    }
+
+    if (auto error = asst::fast::validate_fast(fast_input, fast_views)) {
+        LogError << __FUNCTION__ << "|" << *error;
+        return std::nullopt;
     }
 
     return actions_list;
