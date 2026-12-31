@@ -38,6 +38,7 @@ bool PauseControl::clear()
 bool PauseControl::resume()
 {
     const bool running = reach(Goal::Running);
+    m_battle_over = m_battle_over || (!running && !m_screen.in_battle());
     // The battle can show again even after its end was confirmed, so then leave() is to look once more.
     if (m_stopped && m_screen.in_battle()) {
         m_after_stop = running;

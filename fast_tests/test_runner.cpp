@@ -521,6 +521,70 @@ static int test_battle_ends_elsewhere()
     return 0;
 }
 
+// Once resume() has confirmed the end, nobody looks for the battle again, even if it shows.
+static int test_confirmed_end_is_final()
+{
+    FakeGame game;
+    game.end_on = { "paused 0" };
+    game.lose_on = { "resume" };
+    CHECK(run(game, plain(2)) == Outcomes { Chained, NotRun });
+    game.over = false;
+    CHECK(!battle_goes_on(game));
+    CHECK(run_chain(game, { 1, 2 }, plain(2)) == Outcomes { NotRun });
+    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "resume" }));
+    return 0;
+}
+
+// A wait that ends early `misreads` times because a screenshot shows no battle.
+static int test_wait_despite_misreads()
+{
+    struct Misread : FakeGame
+    {
+        bool confirmed = false;
+
+        bool resume() override
+        {
+            over = confirmed;
+            return FakeGame::resume();
+        }
+    };
+
+    const auto cut_short = [](Misread& game, int misreads) {
+        return [&game, misreads, waits = 0]() mutable {
+            game.calls.push_back("wait");
+            game.over = waits++ < misreads;
+            return !game.over;
+        };
+    };
+
+    Misread undisturbed;
+    CHECK(wait_despite_misreads(undisturbed, cut_short(undisturbed, 0)));
+    CHECK(saw(undisturbed, { "wait" }));
+
+    Misread twice;
+    CHECK(wait_despite_misreads(twice, cut_short(twice, 2)));
+    CHECK(saw(twice, { "wait", "resume", "wait", "resume", "wait" }));
+
+    Misread ended;
+    ended.confirmed = true;
+    CHECK(!wait_despite_misreads(ended, cut_short(ended, 9)));
+    CHECK(saw(ended, { "wait", "resume" }));
+
+    Misread stopped;
+    stopped.stop_on = { "resume" };
+    CHECK(!wait_despite_misreads(stopped, cut_short(stopped, 9)));
+    CHECK(saw(stopped, { "wait", "resume" }));
+
+    // The battle shows, so waiting again would not help.
+    Misread failed;
+    CHECK(!wait_despite_misreads(failed, [&] {
+        failed.calls.push_back("wait");
+        return false;
+    }));
+    CHECK(saw(failed, { "wait" }));
+    return 0;
+}
+
 // Battle end wins over Stop: the action after it is not run either.
 static int test_battle_end_and_stop_together()
 {
@@ -583,6 +647,8 @@ int main()
                        test_battle_ends_while_stepping,
                        test_battle_ends_elsewhere,
                        test_misread_battle_end,
+                       test_confirmed_end_is_final,
+                       test_wait_despite_misreads,
                        test_battle_end_and_stop_together,
                        test_always_resumes,
                        test_outcome_names }) {

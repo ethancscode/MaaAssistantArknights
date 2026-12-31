@@ -80,6 +80,10 @@ public:
     // Tell it about looks taken elsewhere.
     void saw(const PauseView& view);
 
+    // resume() has confirmed the end of the battle. Stays true, also if the battle shows again later: whatever was
+    // skipped by then is not made up for.
+    bool battle_over() const { return m_battle_over; }
+
     int64_t last_tap_ms() const { return m_tapped_at; }
 
 private:
@@ -116,5 +120,6 @@ private:
 
     bool m_stopped = false;
     std::optional<bool> m_after_stop; // what resume() returned after Stop
+    bool m_battle_over = false;
 };
 } // namespace asst::fast

@@ -109,6 +109,15 @@ void asst::FastBattleGame::ordinary_code_ran()
     m_cards = card_positions(m_task.m_cur_deployment_opers);
 }
 
+bool asst::FastBattleGame::wait_normal(const std::function<bool()>& wait)
+{
+    return fast::wait_despite_misreads(*this, [&] {
+        const bool done = wait();
+        ordinary_code_ran();
+        return done;
+    });
+}
+
 // ———————————————— screen ————————————————
 
 bool asst::FastBattleGame::refresh_image()
@@ -275,7 +284,7 @@ bool asst::FastBattleGame::connection_lost()
 
 bool asst::FastBattleGame::lost_control()
 {
-    return m_connection_lost || m_does_not_resume;
+    return m_connection_lost || m_does_not_resume || m_pause.battle_over();
 }
 
 // ———————————————— input ————————————————
@@ -609,15 +618,8 @@ bool asst::FastBattleGame::run_normal(size_t index)
         break;
     case Earlier::NotDone:
         report = {};
-        done = action.type != ActionType::Deploy || m_task.wait_deployable(action, cv::Mat());
-        while (!done && !in_battle()) {
-            // One misread screenshot ends the wait.
-            ordinary_code_ran();
-            if (!fast::battle_goes_on(*this)) {
-                break;
-            }
-            done = m_task.wait_deployable(action, cv::Mat());
-        }
+        done =
+            action.type != ActionType::Deploy || wait_normal([&] { return m_task.wait_deployable(action, cv::Mat()); });
         if (done && in_battle() && !stop_requested()) {
             note_input(report);
             done = m_task.perform_action(action, index);

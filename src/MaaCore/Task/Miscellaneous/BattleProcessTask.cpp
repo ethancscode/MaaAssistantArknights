@@ -228,6 +228,14 @@ bool asst::BattleProcessTask::to_group()
 
 bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, size_t index)
 {
+    return do_action(action, index, [&] { return wait_condition(action); });
+}
+
+bool asst::BattleProcessTask::do_action(
+    const battle::copilot::Action& action,
+    size_t index,
+    const std::function<bool()>& wait)
+{
     LogTraceFunction;
 
     notify_action(action);
@@ -242,7 +250,7 @@ bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, s
         std::this_thread::sleep_for(min_frame_interval - (now - prev_frame_time));
     }
 
-    if (!wait_condition(action)) {
+    if (!wait()) {
         return false;
     }
 
@@ -403,6 +411,7 @@ bool asst::BattleProcessTask::perform_action(const battle::copilot::Action& acti
         m_stopwatch_start_time = std::chrono::steady_clock::now();
         m_stopwatch_enabled = true;
         restart_game_clock();
+        ret = true;
         break;
 
     case ActionType::SkillDaemon:
@@ -629,7 +638,10 @@ void asst::BattleProcessTask::run_fast_actions(FastBattleGame& game)
         const bool needs_open_panel = m_in_bullet_time && on_oper && first.name.empty() && !first.location;
         if (needs_open_panel || (!on_oper && first.type != ActionType::Deploy)) {
             for (size_t i = range.begin; i < range.end && fast::battle_goes_on(game); ++i) {
-                if (!do_action(actions.at(i), i)) {
+                const auto wait = [&] {
+                    return game.wait_normal([&] { return wait_condition(actions.at(i)); });
+                };
+                if (!do_action(actions.at(i), i, wait)) {
                     LogWarn << __FUNCTION__ << "| the action was not done" << i;
                 }
                 game.ordinary_code_ran();
@@ -655,16 +667,9 @@ void asst::BattleProcessTask::run_fast_chain(
     const auto& actions = get_combat_data().actions;
     const Action& first = actions.at(range.begin);
 
-    while (!wait_condition(first)) {
-        if (m_in_battle) {
-            LogWarn << __FUNCTION__ << "| the wait failed, the chain is not run" << range.begin;
-            return;
-        }
-        // One misread screenshot ends the wait.
-        game.ordinary_code_ran();
-        if (!fast::battle_goes_on(game)) {
-            return;
-        }
+    if (!game.wait_normal([&] { return wait_condition(first); })) {
+        LogWarn << __FUNCTION__ << "| the wait failed, the chain is not run" << range.begin;
+        return;
     }
     if (first.pre_delay > 0) {
         sleep_and_do_strategy(first.pre_delay);

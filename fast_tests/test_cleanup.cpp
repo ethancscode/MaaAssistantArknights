@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -527,7 +528,7 @@ struct ChainGame : IChainGame
 
     bool stop_requested() override { return game.stop_requested(); }
 
-    bool lost_control() override { return m_lost || game.connection_lost(); }
+    bool lost_control() override { return m_lost || game.connection_lost() || control.battle_over(); }
 
 private:
     bool m_lost = false;
@@ -631,6 +632,78 @@ static int test_misread_end()
     return 0;
 }
 
+// Three ranges as run_fast_actions() runs them: a chain, an ordinary action with a wait before it, and a chain.
+static void run_ranges(ChainGame& chain)
+{
+    const std::vector<FastFields> fields(3);
+    for (size_t index = 0; index < 3; ++index) {
+        if (index != 1) {
+            run_chain(chain, { index, index + 1 }, fields);
+        }
+        else if (battle_goes_on(chain)) {
+            const auto wait = [&] {
+                for (int look = 0; look < 10; ++look) {
+                    if (!chain.game.look_once()) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (wait_despite_misreads(chain, wait)) {
+                chain.run_normal(index);
+            }
+        }
+        if (!battle_goes_on(chain)) {
+            break;
+        }
+    }
+}
+
+// Screenshots stop looking like a battle for a while, at any moment: no action is left out before one that is done.
+// If the battle was taken to be over, that was found out only once, and the game is still left running.
+static int test_no_gaps()
+{
+    int given_up = 0;
+    int all_done = 0;
+    for (int64_t at = 0; at < 4000; at += 25) {
+        for (int misread : { 1, 2, 5, 32, 33, 40, 60, 100, 200 }) {
+            SimGame game({ .start = {}, .misread_at = at, .misread = misread });
+            game.settle();
+            PauseControl control(game, Retry);
+            ChainGame chain(game, control, 3);
+            run_ranges(chain);
+
+            CHECK(std::ranges::is_sorted(chain.done, std::greater {}));
+            const auto done = std::ranges::count(chain.done, 1);
+            CHECK(control.battle_over() || done == 3);
+            all_done += done == 3;
+            given_up += control.battle_over();
+            CHECK(game.now <= 10'000);
+
+            game.setup.misread = 0;
+            control.leave();
+            CHECK(game.state().clean() && game.wrong.empty());
+        }
+    }
+    CHECK(given_up > 0 && all_done > 0);
+    return 0;
+}
+
+// A real end is confirmed once in the action loop and once in the destructor.
+static int test_end_confirmed_once()
+{
+    SimGame game({ .start = {}, .end_at = 400 });
+    game.settle();
+    PauseControl control(game, Retry);
+    ChainGame chain(game, control, 3);
+    run_ranges(chain);
+    CHECK(control.battle_over() && game.now <= 400 + 2000);
+    const int64_t loop_ended = game.now;
+    control.leave();
+    CHECK(game.now - loop_ended <= 2000 && game.wrong.empty());
+    return 0;
+}
+
 // The way out began before Stop, and Stop cuts its long look short.
 static int test_stop_cuts_a_look()
 {
@@ -667,6 +740,8 @@ int main()
                        test_no_speed_button,
                        test_clear,
                        test_misread_end,
+                       test_no_gaps,
+                       test_end_confirmed_once,
                        test_stop_cuts_a_look,
                        test_missed_half_of_a_pair,
                        test_whole_strategy,

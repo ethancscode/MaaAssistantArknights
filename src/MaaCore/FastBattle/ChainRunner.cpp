@@ -70,6 +70,16 @@ bool battle_goes_on(IChainGame& game)
     return game.in_battle() || (game.resume() && !must_quit(game));
 }
 
+bool wait_despite_misreads(IChainGame& game, const std::function<bool()>& wait)
+{
+    while (!wait()) {
+        if (game.in_battle() || !battle_goes_on(game)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const char* outcome_name(ActionOutcome outcome)
 {
     switch (outcome) {

@@ -41,6 +41,9 @@ public:
     // paused.
     void ordinary_code_ran();
 
+    // Runs an ordinary wait, again if a misread screenshot cut it short. False if it failed or no more actions can run.
+    bool wait_normal(const std::function<bool()>& wait);
+
     virtual bool pause() override;
     virtual bool resume() override;
     virtual bool step(int frames) override;

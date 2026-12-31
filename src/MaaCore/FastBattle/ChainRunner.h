@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 #include "FastFields.h"
@@ -47,7 +48,8 @@ public:
 
     virtual bool stop_requested() = 0; // the user pressed Stop
 
-    // True once no more actions can be run: reconnecting failed, or the game would not resume. Stays true.
+    // True once no more actions can be run: reconnecting failed, the game would not resume, or resume() confirmed the
+    // end of the battle. Stays true.
     virtual bool lost_control() = 0;
 };
 
@@ -62,6 +64,11 @@ const char* outcome_name(ActionOutcome outcome);
 
 // Whether to run more actions. If the battle does not show, this looks again, and resumes the game if it does.
 bool battle_goes_on(IChainGame& game);
+
+// Calls wait, which waits with the game running and returns false if it was cut short. One misread screenshot does
+// that, so it is called again as long as the battle goes on. False if the battle is over, on Stop, when control is
+// lost, or if wait failed while the battle showed.
+bool wait_despite_misreads(IChainGame& game, const std::function<bool()>& wait);
 
 // Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
 // Returns one outcome per action in the range, in order. An empty range touches nothing.

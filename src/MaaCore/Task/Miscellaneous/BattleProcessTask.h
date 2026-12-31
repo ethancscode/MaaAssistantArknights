@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+
 #include "Task/AbstractTask.h"
 #include "Task/BattleHelper.h"
 
@@ -48,6 +50,8 @@ protected:
 
     bool to_group();
     bool do_action(const battle::copilot::Action& action, size_t index);
+    // wait is what waits for the action's conditions. If it returns false, the action is not done.
+    bool do_action(const battle::copilot::Action& action, size_t index, const std::function<bool()>& wait);
     // The action itself, without its conditions and delays.
     bool perform_action(const battle::copilot::Action& action, size_t index);
 
