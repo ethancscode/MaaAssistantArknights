@@ -1,0 +1,28 @@
+name: Fast Battle Tests
+
+on:
+  push:
+    branches:
+      - fast-battle
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fast-tests:
+    name: Fast Battle Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          show-progress: false
+
+      - name: Run C++ tests
+        run: bash fast_tests/run.sh
+
+      - name: Run probe offline tests
+        run: python3 -m unittest discover -s tools/fast_battle
