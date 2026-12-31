@@ -85,10 +85,30 @@ asst::FastBattleGame::FastBattleGame(BattleProcessTask& task, fast::ChainRange r
 
 // ———————————————— screen ————————————————
 
-std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
+bool asst::FastBattleGame::refresh_image()
 {
     const auto ctrler = m_task.ctrler();
 
+    // Not get_image(): after Stop that returns the old picture.
+    if (stop_requested()) {
+        return ctrler->screencap_after_stop();
+    }
+    if (connection_lost()) {
+        return false; // reported already
+    }
+    if (ctrler->screencap_or_reconnect()) {
+        return true;
+    }
+    // It also fails when Stop cuts it short, and then the connection may be fine.
+    if (!stop_requested()) {
+        LogError << __FUNCTION__ << "| connection lost";
+        m_task.m_connection_lost = true;
+    }
+    return false;
+}
+
+std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
+{
     // The battle is over only if two screenshots in a row show none: while paused, a wrong "over" would leave
     // the game paused for good.
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -99,13 +119,12 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
         }
         m_last_look_at = now_ms();
 
-        // Not get_image(): after Stop that returns the old picture.
-        if (!(stop_requested() ? ctrler->screencap_after_stop() : ctrler->screencap())) {
+        if (!refresh_image()) {
             return std::nullopt;
         }
 
         Screen screen;
-        screen.image = ctrler->get_image_cache();
+        screen.image = m_task.ctrler()->get_image_cache();
         BattlefieldMatcher analyzer(screen.image);
         analyzer.set_object_of_interest({ .speed_button = true });
         const auto battle = analyzer.analyze();
@@ -136,17 +155,21 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
 std::optional<asst::FastBattleGame::Screen>
     asst::FastBattleGame::wait_screen(const std::function<bool(const Screen&)>& wanted, int timeout_ms)
 {
-    const int64_t start = now_ms();
+    int64_t start = now_ms();
     cv::Mat previous;
     int64_t previous_at = 0;
     int64_t wanted_since = 0;
 
     while (true) {
+        const int64_t asked_at = now_ms();
         auto screen = take_screen();
         if (!in_battle() || (stop_requested() && !m_resuming)) {
             return std::nullopt;
         }
         const int64_t now = now_ms();
+        if (now - asked_at >= timeout_ms) {
+            start = now; // it had to reconnect, which must not use up the wait
+        }
         if (!screen || !wanted(*screen)) {
             previous.release();
         }
@@ -200,6 +223,11 @@ bool asst::FastBattleGame::in_battle()
 bool asst::FastBattleGame::stop_requested()
 {
     return m_task.need_exit();
+}
+
+bool asst::FastBattleGame::connection_lost()
+{
+    return m_task.m_connection_lost;
 }
 
 // ———————————————— input ————————————————
@@ -297,8 +325,10 @@ void asst::FastBattleGame::leave_running() noexcept
         return;
     }
     try {
-        // Ordinary code may have paused the game, and the screen may not show it yet.
-        m_pause.pressed_elsewhere();
+        if (m_ordinary_code) {
+            // It may have paused the game just now, and the screen may not show it yet.
+            m_pause.pressed_elsewhere();
+        }
         // The battle may have been taken for over by mistake, so look again. This presses nothing.
         take_screen();
         if (in_battle() && !fast::resume_surely(*this)) {
@@ -318,6 +348,7 @@ void asst::FastBattleGame::ensure_running(BattleProcessTask& task) noexcept
     try {
         FastBattleGame game(task, {}, BattleProcessTask::steady_now_ms());
         game.m_may_be_paused = true;
+        game.m_ordinary_code = true;
         game.leave_running();
     }
     catch (const std::exception& e) {
@@ -575,6 +606,7 @@ bool asst::FastBattleGame::run_normal(size_t index)
 
     // An exception in here can leave the game paused as well.
     m_may_be_paused = true;
+    m_ordinary_code = true;
     bool done = false;
     switch (check_attempt(index)) {
     case Earlier::Done:

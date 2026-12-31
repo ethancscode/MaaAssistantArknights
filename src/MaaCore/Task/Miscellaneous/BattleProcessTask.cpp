@@ -74,6 +74,7 @@ void asst::BattleProcessTask::clear()
 
     m_oper_in_group.clear();
     m_in_bullet_time = false;
+    m_connection_lost = false;
 }
 
 bool asst::BattleProcessTask::set_stage_name(const std::string& stage_name)
@@ -630,7 +631,7 @@ void asst::BattleProcessTask::run_fast_actions()
 
     const int64_t started_at = steady_now_ms();
     for (const auto& range : fast::group_chains(views)) {
-        if (need_exit() || !m_in_battle) {
+        if (need_exit() || !m_in_battle || m_connection_lost) {
             break;
         }
         const Action& first = actions.at(range.begin);
@@ -697,6 +698,9 @@ void asst::BattleProcessTask::run_fast_chain(
         }
     }
 
+    if (m_connection_lost) {
+        return;
+    }
     // Only the first action of a chain can have a delay.
     sleep_and_do_strategy(first.post_delay);
 }

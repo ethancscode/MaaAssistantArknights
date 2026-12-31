@@ -12,7 +12,7 @@ enum class InPause
 
 static bool must_quit(IChainGame& game)
 {
-    return !game.in_battle() || game.stop_requested();
+    return !game.in_battle() || game.stop_requested() || game.connection_lost();
 }
 
 static InPause step_paused(IChainGame& game, int frames)
@@ -68,7 +68,7 @@ bool resume_surely(IChainGame& game)
         if (game.resume()) {
             return true;
         }
-        if (last_try || !game.in_battle()) {
+        if (last_try || !game.in_battle() || game.connection_lost()) {
             return false;
         }
     }

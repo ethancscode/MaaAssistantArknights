@@ -71,6 +71,7 @@ protected:
     std::unordered_map</*group*/ battle::OperNameTag, /*oper*/ battle::OperNameTag> m_oper_in_group;
 
     bool m_in_bullet_time = false;
+    bool m_connection_lost = false; // seen by a fast chain, which ends the strategy
     bool m_need_to_wait_until_end = false;
     std::shared_ptr<std::unordered_map<battle::OperNameTag, std::string>> m_formation_ptr = nullptr;
 };

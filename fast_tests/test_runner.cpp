@@ -28,10 +28,12 @@ struct FakeGame : IChainGame
     std::vector<When> fails; // these calls return false
     When stop_on;            // Stop is pressed during this call
     When end_on;             // the battle ends during this call
+    When lose_on;            // the connection is lost for good during this call
     int match_on = 1;        // the first matches() that returns true
     bool paused = false;
     bool stopped = false;
     bool over = false;
+    bool lost = false;
     bool misused = false; // a call was made in the wrong pause state
 
     bool pause() override
@@ -69,6 +71,8 @@ struct FakeGame : IChainGame
 
     bool stop_requested() override { return stopped; }
 
+    bool connection_lost() override { return lost; }
+
 private:
     int count(const std::string& call) const
     {
@@ -89,6 +93,7 @@ private:
         calls.push_back(call);
         stopped = stopped || is_now(stop_on, call);
         over = over || is_now(end_on, call);
+        lost = lost || is_now(lose_on, call);
         for (const When& when : fails) {
             if (is_now(when, call)) {
                 return false;
@@ -309,6 +314,30 @@ static int test_resume_gives_up()
     end.end_on = { "resume", 2 };
     CHECK(run(end, plain(1)) == Outcomes { Chained });
     CHECK(saw(end, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
+    return 0;
+}
+
+// Nobody presses Stop and the battle does not seem to end, but nothing can be seen any more.
+static int test_connection_lost()
+{
+    FakeGame in_resume;
+    in_resume.fails = { { "resume", 1 }, { "resume", 2 }, { "resume", 3 }, { "resume", 4 } };
+    in_resume.lose_on = { "resume", 2 };
+    CHECK(run(in_resume, plain(1)) == Outcomes { Chained });
+    CHECK(saw(in_resume, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
+
+    // One try to resume, which may tap without seeing. No normal actions follow, even if it works.
+    FakeGame in_action;
+    in_action.fails = { { "paused 0" } };
+    in_action.lose_on = { "paused 0" };
+    CHECK(run(in_action, plain(3)) == Outcomes { NotRun, NotRun, NotRun });
+    CHECK(saw(in_action, { "pause", "can_run 0", "paused 0", "resume" }));
+
+    FakeGame in_fallback;
+    in_fallback.fails = { { "can_run 0" } };
+    in_fallback.lose_on = { "normal 0" };
+    CHECK(run(in_fallback, plain(3)) == Outcomes { FellBack, NotRun, NotRun });
+    CHECK(saw(in_fallback, { "pause", "can_run 0", "resume", "normal 0" }));
     return 0;
 }
 
@@ -545,6 +574,7 @@ int main()
                        test_failed_normal_action_does_not_stop_the_rest,
                        test_resume_fails,
                        test_resume_gives_up,
+                       test_connection_lost,
                        test_stop_before_start,
                        test_stop_mid_chain,
                        test_stop_while_stepping,

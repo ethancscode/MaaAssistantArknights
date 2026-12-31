@@ -71,6 +71,8 @@ public:
     cv::Mat get_image_cache() const;
     cv::Mat get_preview_image_cache() const;
     bool screencap(bool allow_reconnect = false);
+    // Tries repeatedly, then reconnects. If that fails too, reports it, leaves a blank picture and returns false.
+    bool screencap_or_reconnect();
     bool screencap_after_stop();
     bool screencap_for_preview(bool allow_reconnect = false);
 

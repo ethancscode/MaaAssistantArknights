@@ -493,6 +493,19 @@ cv::Mat asst::Controller::get_image(bool raw)
         return {};
     }
 
+    screencap_or_reconnect();
+
+    if (raw) {
+        std::shared_lock<std::shared_mutex> image_lock(m_image_mutex);
+        cv::Mat copy = m_cache_image.clone();
+        return copy;
+    }
+
+    return get_resized_image_cache();
+}
+
+bool asst::Controller::screencap_or_reconnect()
+{
     // 有些模拟器adb偶尔会莫名其妙截图失败，多试几次
     static constexpr int MaxTryCount = 20;
     bool success = false;
@@ -507,6 +520,7 @@ cv::Mat asst::Controller::get_image(bool raw)
     }
     while (!success && !need_exit()) {
         if (screencap(true)) {
+            success = true;
             break;
         }
         Log.error(__FUNCTION__, "screencap failed!");
@@ -524,13 +538,7 @@ cv::Mat asst::Controller::get_image(bool raw)
         break;
     }
 
-    if (raw) {
-        std::shared_lock<std::shared_mutex> image_lock(m_image_mutex);
-        cv::Mat copy = m_cache_image.clone();
-        return copy;
-    }
-
-    return get_resized_image_cache();
+    return success;
 }
 
 cv::Mat asst::Controller::get_image_cache() const
