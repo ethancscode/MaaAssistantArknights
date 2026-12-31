@@ -6,7 +6,6 @@
 #include "Common/AsstTypes.h"
 #include "Config/Miscellaneous/TilePack.h"
 #include "FastBattle/ChainRunner.h"
-#include "FastBattle/ScreenWait.h"
 
 namespace asst
 {
@@ -53,8 +52,8 @@ protected:
     bool perform_action(const battle::copilot::Action& action, size_t index);
 
     // For strategies with fast_input: runs every chain in one pause.
-    void run_fast_actions();
-    void run_fast_chain(fast::ChainRange range, const std::vector<fast::FastFields>& fields, int64_t started_at);
+    void run_fast_actions(FastBattleGame& game);
+    void run_fast_chain(FastBattleGame& game, fast::ChainRange range, const std::vector<fast::FastFields>& fields);
     // Waits until the skill is ready or its timeout is over. False if the battle ended or Stop was pressed.
     bool wait_skill_ready(const battle::copilot::Action& action);
     std::optional<Point> find_oper_location(const battle::copilot::Action& action);
@@ -72,10 +71,6 @@ protected:
     std::unordered_map</*group*/ battle::OperNameTag, /*oper*/ battle::OperNameTag> m_oper_in_group;
 
     bool m_in_bullet_time = false;
-    // For fast chains. Losing control ends the strategy: the connection is gone, or the game would not resume.
-    bool m_lost_control = false;
-    static constexpr int AfterStopLimitMs = 7000;
-    fast::StopLimit m_stop_limit { AfterStopLimitMs };
     bool m_need_to_wait_until_end = false;
     std::shared_ptr<std::unordered_map<battle::OperNameTag, std::string>> m_formation_ptr = nullptr;
 };

@@ -73,12 +73,6 @@ struct FakeGame : IChainGame
 
     bool lost_control() override { return lost; }
 
-    void give_up() override
-    {
-        calls.push_back("give_up");
-        lost = true;
-    }
-
 private:
     int count(const std::string& call) const
     {
@@ -287,51 +281,24 @@ static int test_failed_normal_action_does_not_stop_the_rest()
     return 0;
 }
 
-// A game that may still be paused gets no normal actions.
-// Nothing may run on a game that may still be paused, so it tries until it is seen running.
+// Nothing may run on a game that may still be paused.
 static int test_resume_fails()
 {
     FakeGame fallback;
-    fallback.fails = { { "can_run 1" }, { "resume", 1 }, { "resume", 2 } };
-    CHECK(run(fallback, plain(3)) == Outcomes { Chained, FellBack, FellBack });
-    CHECK(
-        saw(fallback,
-            { "pause", "can_run 0", "paused 0", "can_run 1", "resume", "resume", "resume", "normal 1", "normal 2" }));
+    fallback.fails = { { "can_run 1" }, { "resume" } };
+    CHECK(run(fallback, plain(3)) == Outcomes { Chained, NotRun, NotRun });
+    CHECK(saw(fallback, { "pause", "can_run 0", "paused 0", "can_run 1", "resume" }));
 
     FakeGame at_end;
     at_end.fails = { { "resume" } };
     CHECK(run(at_end, plain(1)) == Outcomes { Chained });
-    CHECK(saw(at_end, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
-    CHECK(!at_end.paused);
-    return 0;
-}
-
-static int test_resume_gives_up()
-{
-    // Stop comes while it is trying: one more try, which must not be cut short by a Stop from before it.
-    FakeGame stop;
-    stop.fails = { { "resume", 1 }, { "resume", 2 }, { "resume", 3 }, { "resume", 4 } };
-    stop.stop_on = { "resume", 2 };
-    CHECK(run(stop, plain(1)) == Outcomes { Chained });
-    CHECK(saw(stop, { "pause", "can_run 0", "paused 0", "resume", "resume", "resume" }));
-
-    FakeGame end;
-    end.fails = stop.fails;
-    end.end_on = { "resume", 2 };
-    CHECK(run(end, plain(1)) == Outcomes { Chained });
-    CHECK(saw(end, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
+    CHECK(saw(at_end, { "pause", "can_run 0", "paused 0", "resume" }));
     return 0;
 }
 
 // Nobody presses Stop and the battle does not seem to end, but nothing can be seen any more.
 static int test_connection_lost()
 {
-    FakeGame in_resume;
-    in_resume.fails = { { "resume", 1 }, { "resume", 2 }, { "resume", 3 }, { "resume", 4 } };
-    in_resume.lose_on = { "resume", 2 };
-    CHECK(run(in_resume, plain(1)) == Outcomes { Chained });
-    CHECK(saw(in_resume, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
-
     // One try to resume, which may tap without seeing. No normal actions follow, even if it works.
     FakeGame in_action;
     in_action.fails = { { "paused 0" } };
@@ -344,22 +311,6 @@ static int test_connection_lost()
     in_fallback.lose_on = { "normal 0" };
     CHECK(run(in_fallback, plain(3)) == Outcomes { FellBack, NotRun, NotRun });
     CHECK(saw(in_fallback, { "pause", "can_run 0", "resume", "normal 0" }));
-    return 0;
-}
-
-// The button stays covered, though screenshots work and nobody presses Stop.
-static int test_never_resumes()
-{
-    FakeGame game;
-    for (int nth = 1; nth <= 100; ++nth) {
-        game.fails.push_back({ "resume", nth });
-    }
-    CHECK(run(game, plain(1)) == Outcomes { Chained });
-    CHECK(game.calls.back() == "give_up" && game.calls.size() == 3 + 15 + 1);
-
-    // The guard's try after that is a single one.
-    CHECK(!resume_surely(game));
-    CHECK(game.calls.size() == 3 + 15 + 1 + 1);
     return 0;
 }
 
@@ -595,9 +546,7 @@ int main()
                        test_pause_fails,
                        test_failed_normal_action_does_not_stop_the_rest,
                        test_resume_fails,
-                       test_resume_gives_up,
                        test_connection_lost,
-                       test_never_resumes,
                        test_stop_before_start,
                        test_stop_mid_chain,
                        test_stop_while_stepping,

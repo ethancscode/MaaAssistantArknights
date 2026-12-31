@@ -61,24 +61,6 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
     return game.can_run(index) && game.run_paused(index) ? InPause::Done : InPause::Failed;
 }
 
-bool resume_surely(IChainGame& game)
-{
-    // A try takes up to about 5 s, so this is more than a minute.
-    static constexpr int MaxTries = 15;
-
-    for (int tries = 0; tries < MaxTries; ++tries) {
-        const bool last_try = game.stop_requested();
-        if (game.resume()) {
-            return true;
-        }
-        if (last_try || !game.in_battle() || game.lost_control()) {
-            return false;
-        }
-    }
-    game.give_up();
-    return false;
-}
-
 const char* outcome_name(ActionOutcome outcome)
 {
     switch (outcome) {
@@ -113,7 +95,7 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
     if (!game.in_battle()) {
         return outcomes;
     }
-    if (!resume_surely(game) || result != InPause::Failed) {
+    if (!game.resume() || result != InPause::Failed) {
         return outcomes;
     }
     for (; index < range.end && !must_quit(game); ++index) {

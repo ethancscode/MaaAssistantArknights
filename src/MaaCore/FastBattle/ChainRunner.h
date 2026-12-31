@@ -18,9 +18,8 @@ public:
     virtual bool pause() = 0; // true once the screen shows it is paused
 
     // True once the screen shows it is running. Also called after pause() returned false, so it must be safe
-    // on a game that is already running: it must never pause it. After false it is called again until it returns
-    // true, Stop is pressed, the battle ends, control is lost or it was tried too often. It must take
-    // some time.
+    // on a game that is already running: it must never pause it. After false nothing else is run, because actions run
+    // on a paused game would wait for ever.
     virtual bool resume() = 0;
 
     // Called only while paused. Lets the game advance and ends paused. False if that could not be done.
@@ -46,12 +45,8 @@ public:
 
     virtual bool stop_requested() = 0; // the user pressed Stop
 
-    // True once nothing can be done about the game any more: reconnecting failed, it would not resume, or the
-    // time for cleaning up after Stop is over. Stays true.
+    // True once no more actions can be run: reconnecting failed, or the game would not resume. Stays true.
     virtual bool lost_control() = 0;
-
-    // The game would not resume, however often it was tried. From now on lost_control() must be true.
-    virtual void give_up() = 0;
 };
 
 enum class ActionOutcome
@@ -63,14 +58,9 @@ enum class ActionOutcome
 
 const char* outcome_name(ActionOutcome outcome);
 
-// Resumes until the game is seen running: actions run on a paused game would wait for ever. After Stop it tries
-// once more. It ends when control is lost, and gives up control itself after more than a minute. False if the game may
-// still be paused, or the battle is over.
-bool resume_surely(IChainGame& game);
-
 // Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
 // Returns one outcome per action in the range, in order. An empty range touches nothing.
-// The game is left running unless the battle is over, resume_surely() fails, or the game throws. No exception is caught
+// The game is left running unless the battle is over, resume() fails, or the game throws. No exception is caught
 // here, so the caller needs a scope guard that resumes the game on every exit.
 std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const std::vector<FastFields>& fields);
 } // namespace asst::fast

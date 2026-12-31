@@ -7,7 +7,7 @@
 using namespace asst::fast;
 
 static constexpr int Retry = 500;
-static constexpr int Limit = 3000;
+static constexpr int PauseLimit = 3000;
 
 // A game whose picture lags behind. Every look takes 10 ms.
 struct FakeScreen : IPauseScreen
@@ -26,18 +26,26 @@ struct FakeScreen : IPauseScreen
     int look_ms = 10;
     int taps = 0;
 
-    std::optional<PauseIcon> look() override
+    std::optional<PauseView> look() override
     {
         now += look_ms;
         if (blind) {
             return std::nullopt;
         }
         if (hidden) {
-            return PauseIcon::Hidden;
+            return PauseView {};
         }
         const bool shown = now - m_changed_at >= lag ? paused : m_before;
-        return shown ? PauseIcon::Paused : PauseIcon::Running;
+        return PauseView { .icon = shown ? PauseIcon::Paused : PauseIcon::Running };
     }
+
+    void keep() override {}
+
+    bool still() override { return true; }
+
+    void undo() override {}
+
+    void cleared() override {}
 
     bool tap_pause() override
     {
@@ -59,7 +67,7 @@ struct FakeScreen : IPauseScreen
 
     bool stop_requested() override { return now >= stop_ms; }
 
-    bool lost_control() override { return now >= lost_ms; }
+    bool connection_lost() override { return now >= lost_ms; }
 
 private:
     bool m_before = false;
@@ -71,7 +79,7 @@ static int test_pause_and_resume()
     for (int lag : { 0, 40, 300, 490 }) {
         FakeScreen screen;
         screen.lag = lag;
-        PauseControl control(screen, Retry, Limit);
+        PauseControl control(screen, Retry);
         CHECK(control.pause() && screen.paused && screen.taps == 1);
         CHECK(control.pause() && screen.paused && screen.taps == 1);
         CHECK(control.resume() && !screen.paused && screen.taps == 2);
@@ -84,10 +92,10 @@ static int test_already_there()
 {
     FakeScreen paused;
     paused.paused = true;
-    CHECK(PauseControl(paused, Retry, Limit).pause() && paused.taps == 0);
+    CHECK(PauseControl(paused, Retry).pause() && paused.taps == 0);
 
     FakeScreen running;
-    CHECK(PauseControl(running, Retry, Limit).resume() && running.taps == 0);
+    CHECK(PauseControl(running, Retry).resume() && running.taps == 0);
     return 0;
 }
 
@@ -95,7 +103,7 @@ static int test_missed_tap()
 {
     FakeScreen screen;
     screen.missed = 1;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause() && screen.paused && screen.taps == 2);
     CHECK(screen.now >= Retry); // not before the retry time
 
@@ -109,14 +117,15 @@ static int test_doubled_tap()
 {
     FakeScreen screen;
     screen.presses = 2;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(!control.pause());
     CHECK(control.resume() && !screen.paused);
 
     FakeScreen once;
     once.paused = true;
     once.presses = 2;
-    PauseControl other(once, Retry, Retry + 100);
+    PauseControl other(once, Retry);
+    once.stop_ms = 0;
     CHECK(!other.resume() && once.paused);
     once.presses = 1;
     CHECK(other.resume() && !once.paused);
@@ -129,7 +138,7 @@ static int test_stop_before_the_pause_shows()
     FakeScreen screen;
     screen.lag = 200;
     screen.stop_ms = 45;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(!control.pause());
     CHECK(screen.paused && screen.taps == 1);
     CHECK(control.resume());
@@ -141,7 +150,7 @@ static int test_stop_does_not_keep_the_game_paused()
 {
     FakeScreen screen;
     screen.stop_ms = 100;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
     screen.now = 200;
     CHECK(!control.pause());
@@ -153,7 +162,7 @@ static int test_stop_does_not_keep_the_game_paused()
 static int test_blind_after_stop()
 {
     FakeScreen screen;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
     screen.blind = true;
     CHECK(!control.resume());
@@ -167,12 +176,12 @@ static int test_blind_never_guesses()
 {
     FakeScreen unknown;
     unknown.blind = true;
-    PauseControl first(unknown, Retry, Limit);
+    PauseControl first(unknown, Retry);
     CHECK(!first.pause() && !first.resume() && unknown.taps == 0);
 
     // A sequence that may have been cut short leaves the state unknown.
     FakeScreen broken;
-    PauseControl second(broken, Retry, Limit);
+    PauseControl second(broken, Retry);
     CHECK(second.pause());
     second.pressed_in_pairs(false);
     broken.blind = true;
@@ -183,21 +192,21 @@ static int test_blind_never_guesses()
 static int test_a_few_missing_screenshots()
 {
     FakeScreen screen;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
 
     struct Flicker : FakeScreen
     {
         int looks = 0;
 
-        std::optional<PauseIcon> look() override
+        std::optional<PauseView> look() override
         {
             const auto icon = FakeScreen::look();
             return ++looks % 3 == 0 ? icon : std::nullopt;
         }
     } flicker;
 
-    PauseControl other(flicker, Retry, Limit);
+    PauseControl other(flicker, Retry);
     CHECK(other.pause() && flicker.paused && flicker.taps == 1);
     CHECK(other.resume() && !flicker.paused && flicker.taps == 2);
     return 0;
@@ -207,9 +216,10 @@ static int test_hidden_icon()
 {
     FakeScreen screen;
     screen.hidden = true;
-    PauseControl control(screen, Retry, Limit);
-    CHECK(!control.pause() && !control.resume() && screen.taps == 0);
-    CHECK(screen.now >= 2 * Limit && screen.now <= 2 * Limit + 100);
+    PauseControl control(screen, Retry);
+    CHECK(!control.pause() && screen.taps == 0);
+    CHECK(screen.now >= PauseLimit && screen.now <= PauseLimit + 100);
+    CHECK(!control.resume() && screen.taps == 0);
     return 0;
 }
 
@@ -217,13 +227,13 @@ static int test_battle_end()
 {
     FakeScreen screen;
     screen.battle_ms = 5;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(!control.pause() && !control.resume() && screen.taps == 0);
 
     FakeScreen paused;
     paused.paused = true;
     paused.battle_ms = 5;
-    CHECK(!PauseControl(paused, Retry, Limit).resume() && paused.taps == 0);
+    CHECK(!PauseControl(paused, Retry).resume() && paused.taps == 0);
     return 0;
 }
 
@@ -231,7 +241,7 @@ static int test_battle_end()
 static int test_after_a_step()
 {
     FakeScreen screen;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
     screen.tap_pause();
     screen.tap_pause();
@@ -253,7 +263,7 @@ static int test_pressed_by_other_code()
 {
     FakeScreen screen;
     screen.lag = 200;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause() && control.resume());
     screen.tap_pause();
     control.pressed_elsewhere();
@@ -267,27 +277,27 @@ static int test_pressed_by_other_code()
     return 0;
 }
 
-// A hanging adb: every screenshot fails, and takes as long as pause and resume may take altogether.
+// A hanging adb: every screenshot fails after 3 s.
 static int test_blind_and_slow()
 {
     FakeScreen screen;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
     screen.blind = true;
-    screen.look_ms = Limit;
+    screen.look_ms = 3000;
     const int64_t start = screen.now;
     CHECK(!control.resume());
     CHECK(!screen.paused && screen.taps == 2);
-    CHECK(screen.now - start <= 2 * Limit);
+    CHECK(screen.now - start <= 2 * 3000 + 30);
     CHECK(!control.resume() && screen.taps == 2);
     return 0;
 }
 
-static int test_lost_control()
+static int test_connection_lost()
 {
     // One tap at once, if the game is known to be paused.
     FakeScreen screen;
-    PauseControl control(screen, Retry, Limit);
+    PauseControl control(screen, Retry);
     CHECK(control.pause());
     screen.blind = true;
     screen.lost_ms = 0;
@@ -298,12 +308,12 @@ static int test_lost_control()
 
     // Not while the button is covered.
     FakeScreen covered;
-    PauseControl other(covered, Retry, Limit);
+    PauseControl other(covered, Retry);
     CHECK(other.pause());
     covered.hidden = true;
-    covered.lost_ms = 0;
-    CHECK(!other.resume() && covered.taps == 1);
+    CHECK(!other.pause());
     covered.blind = true;
+    covered.lost_ms = 0;
     CHECK(!other.resume() && covered.taps == 1);
     return 0;
 }
@@ -324,7 +334,7 @@ int main()
                        test_after_a_step,
                        test_pressed_by_other_code,
                        test_blind_and_slow,
-                       test_lost_control }) {
+                       test_connection_lost }) {
         if (int r = test()) {
             return r;
         }

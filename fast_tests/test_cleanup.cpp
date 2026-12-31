@@ -1,0 +1,443 @@
+#include <algorithm>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../src/MaaCore/FastBattle/PauseControl.h"
+#include "check.h"
+
+using namespace asst::fast;
+
+static constexpr int Retry = 500;
+static constexpr int64_t Never = 1'000'000'000;
+
+static constexpr int64_t WorkingLimitMs = 40'000; // after Stop, while looks work
+static constexpr int64_t DeadLimitMs = 10'000; // after Stop, if none does; a command cut short by Stop adds up to 5 s
+
+struct State
+{
+    bool paused = false;
+    bool card = false;
+    bool oper = false;
+    bool wheel = false;
+
+    bool clean() const { return !paused && !card && !oper && !wheel; }
+};
+
+enum class Looks
+{
+    Work,
+    Fail, // at once
+    Hang, // until the time limit of one screenshot
+};
+
+struct Setup
+{
+    State start;
+    int look_ms = 50;
+    bool early = false;           // a look shows its beginning, not its end
+    int lag_ms = 0;               // until a change shows
+    int missed_tap = 0;           // the tap without effect, counted from 1
+    bool moving = false;
+    bool no_speed_button = false; // so that everything looks selected
+    int64_t covered_until = 0;    // by something no tap closes
+    int64_t stop_at = Never;
+    int64_t end_at = Never;       // of the battle
+    int64_t broken_from = Never;
+    Looks broken = Looks::Fail;
+};
+
+// The game, the time and the connection. Checks every tap.
+struct SimGame : IPauseScreen
+{
+    Setup setup;
+    int64_t now = 0;
+    int looks = 0;
+    int taps = 0;
+    int clears = 0;
+    std::string wrong; // the first rule that was broken
+
+    explicit SimGame(const Setup& s) :
+        setup(s)
+    {
+        // Whatever led here happened just now, so it may not show yet.
+        m_states = { { -1'000'000, State { .paused = !s.start.paused } }, { 0, s.start } };
+    }
+
+    const State& state() const { return m_states.back().second; }
+
+    void change(const State& state) { m_states.emplace_back(now, state); }
+
+    std::optional<PauseView> look() override
+    {
+        ++looks;
+        const int64_t began = now;
+        m_blind = now >= setup.broken_from;
+        if (m_blind) {
+            now += setup.broken == Looks::Hang ? 3000 : 16;
+            return std::nullopt;
+        }
+        now += setup.look_ms;
+        const int64_t shown = setup.early ? began + 1 : now;
+        if (shown >= setup.end_at) {
+            now += setup.look_ms; // the end of the battle takes two screenshots to believe
+            m_over = true;
+            return std::nullopt;
+        }
+        const State seen = state_at(shown - setup.lag_ms);
+        PauseView view;
+        view.wheel = seen.wheel && shown >= setup.covered_until;
+        if (!seen.wheel && shown >= setup.covered_until) {
+            view.icon = seen.paused ? PauseIcon::Paused : PauseIcon::Running;
+            view.selected = seen.card || seen.oper || setup.no_speed_button;
+        }
+        m_seen = seen;
+        m_view = view;
+        return view;
+    }
+
+    void keep() override {}
+
+    bool still() override { return !setup.moving; }
+
+    bool tap_pause() override
+    {
+        if (m_blind) {
+            broke(m_view.icon == PauseIcon::Hidden, "blind tap on a covered button");
+            broke(!state().paused, "blind tap on a running game");
+        }
+        if (State next = state(); tap() && !next.wheel && now >= setup.covered_until) {
+            next.paused = !next.paused;
+            change(next);
+        }
+        return true;
+    }
+
+    void undo() override
+    {
+        broke(m_blind || (!m_view.wheel && !m_view.selected), "nothing seen to undo");
+        State next = state();
+        if (!tap()) {
+            return;
+        }
+        if (m_view.wheel) {
+            next.wheel = false;
+        }
+        else if (m_seen.card) {
+            next.card = !next.card; // a second tap selects it again
+        }
+        else {
+            next.oper = false;
+        }
+        change(next);
+    }
+
+    void cleared() override
+    {
+        ++clears;
+        broke(m_view.wheel || m_view.selected || m_view.icon == PauseIcon::Hidden, "not clear");
+    }
+
+    int64_t now_ms() override { return now; }
+
+    bool in_battle() override { return !m_over; }
+
+    bool stop_requested() override { return now >= setup.stop_at; }
+
+    bool connection_lost() override { return now >= setup.broken_from && now < setup.stop_at; }
+
+private:
+    State state_at(int64_t time) const
+    {
+        for (auto iter = m_states.rbegin(); iter != m_states.rend(); ++iter) {
+            if (iter->first <= time) {
+                return iter->second;
+            }
+        }
+        return m_states.front().second;
+    }
+
+    bool tap()
+    {
+        broke(m_over, "tap after the battle");
+        now += 30;
+        return ++taps != setup.missed_tap;
+    }
+
+    void broke(bool rule, const char* text)
+    {
+        if (rule && wrong.empty()) {
+            wrong = text;
+        }
+    }
+
+    std::vector<std::pair<int64_t, State>> m_states;
+    State m_seen;
+    PauseView m_view;
+    bool m_blind = false;
+    bool m_over = false;
+};
+
+enum class Before
+{
+    OrdinaryCode, // Stop came outside a chain, so only leave() runs
+    Chain,        // the chain resumes the game, then leave() runs
+};
+
+// Runs every way out as the game does, and checks what holds for all of them.
+static int leave_battle(SimGame& game, Before before)
+{
+    PauseControl control(game, Retry);
+    if (before == Before::Chain) {
+        control.pressed_in_pairs(true);
+        control.touched();
+        control.resume();
+    }
+    control.leave();
+
+    CHECK(game.wrong.empty());
+    const Setup& setup = game.setup;
+    const int64_t since = setup.stop_at == Never ? 0 : setup.stop_at;
+    // Without Stop, both can run.
+    const int64_t took = game.now - since;
+    if (setup.broken_from <= since) {
+        CHECK(took <= DeadLimitMs);
+    }
+    else if (setup.broken_from == Never && setup.stop_at != Never) {
+        CHECK(took <= WorkingLimitMs);
+    }
+    else if (setup.broken_from != Never) {
+        CHECK(took <= WorkingLimitMs + DeadLimitMs);
+    }
+    if (setup.broken_from == Never && game.in_battle()) {
+        CHECK(game.state().clean());
+    }
+    return 0;
+}
+
+static std::vector<State> start_states()
+{
+    std::vector<State> states;
+    for (bool paused : { false, true }) {
+        states.push_back({ .paused = paused });
+        states.push_back({ .paused = paused, .card = true });
+        states.push_back({ .paused = paused, .oper = true });
+        states.push_back({ .paused = paused, .wheel = true });
+        states.push_back({ .paused = paused, .card = true, .wheel = true });
+    }
+    return states;
+}
+
+static int64_t slowest = 0;
+static int64_t most_looks = 0;
+static int64_t slowest_dead = 0;
+static int runs = 0;
+
+static int run(const Setup& setup)
+{
+    for (Before before : { Before::OrdinaryCode, Before::Chain }) {
+        SimGame game(setup);
+        ++runs;
+        if (leave_battle(game, before)) {
+            std::cerr << "  " << game.wrong << " | chain " << (before == Before::Chain) << " paused "
+                      << setup.start.paused << " card " << setup.start.card << " oper " << setup.start.oper << " wheel "
+                      << setup.start.wheel << " look " << setup.look_ms << " early " << setup.early << " lag "
+                      << setup.lag_ms << " missed " << setup.missed_tap << " moving " << setup.moving << " covered "
+                      << setup.covered_until << " stop " << setup.stop_at << " end " << setup.end_at << " broken "
+                      << setup.broken_from << " hang " << (setup.broken == Looks::Hang) << " | took " << game.now
+                      << " paused " << game.state().paused << " card " << game.state().card << " oper "
+                      << game.state().oper << " wheel " << game.state().wheel << '\n';
+            return 1;
+        }
+        if (setup.stop_at != Never && setup.broken_from == Never) {
+            slowest = std::max(slowest, game.now - setup.stop_at);
+            most_looks = std::max<int64_t>(most_looks, game.looks);
+        }
+        if (setup.broken_from == 0 && setup.stop_at == 0) {
+            slowest_dead = std::max(slowest_dead, game.now);
+        }
+    }
+    return 0;
+}
+
+// Every start state, look duration, missed tap and moment of Stop, with working looks, a battle that ends or a
+// connection that breaks.
+static int test_sweep()
+{
+    Setup setup;
+    for (const State& start : start_states()) {
+        setup.start = start;
+        for (int look_ms : { 50, 120, 300, 490, 700, 1000, 1500 }) {
+            setup.look_ms = look_ms;
+            for (int variant = 0; variant < 2 * 2 * 3 * 5; ++variant) {
+                setup.early = variant % 2;
+                setup.moving = variant / 2 % 2;
+                setup.lag_ms = std::vector { 0, 200, 450 }[variant / 4 % 3];
+                setup.missed_tap = variant / 12;
+                for (int64_t stop_at : { int64_t { 0 }, int64_t { 100 }, int64_t { 900 }, int64_t { 3000 }, Never }) {
+                    setup.stop_at = stop_at;
+
+                    for (int64_t covered_until : { 0, 2000 }) {
+                        setup.covered_until = covered_until;
+                        if (int r = run(setup)) {
+                            return r;
+                        }
+                    }
+                    setup.covered_until = 0;
+                    for (int64_t end_at : { 0, 400, 1300, 4000 }) {
+                        setup.end_at = end_at;
+                        if (int r = run(setup)) {
+                            return r;
+                        }
+                    }
+                    setup.end_at = Never;
+                    for (Looks broken : { Looks::Fail, Looks::Hang }) {
+                        setup.broken = broken;
+                        for (int64_t broken_from : { 0, 700, 1700, 4000 }) {
+                            setup.broken_from = broken_from;
+                            if (int r = run(setup)) {
+                                return r;
+                            }
+                        }
+                    }
+                    setup.broken_from = Never;
+                }
+            }
+        }
+    }
+    std::cout << runs << " runs; after Stop at most " << slowest << " ms and " << most_looks << " looks, "
+              << slowest_dead << " ms with a dead connection\n";
+    return 0;
+}
+
+// Stop during an ordinary deployment: paused, the wheel open, and slow screenshots that all work.
+static int test_slow_connection()
+{
+    for (int look_ms : { 700, 1000, 1500 }) {
+        for (int missed_tap : { 0, 1 }) {
+            SimGame game(
+                { .start = { .paused = true, .wheel = true },
+                  .look_ms = look_ms,
+                  .missed_tap = missed_tap,
+                  .moving = true,
+                  .stop_at = 0 });
+            CHECK(PauseControl(game, Retry).leave());
+            CHECK(game.state().clean() && game.wrong.empty());
+        }
+    }
+    return 0;
+}
+
+// The connection breaks while the wheel is open in a game known to be paused.
+static int test_covered_then_blind()
+{
+    SimGame game({ .start = { .paused = true } });
+    PauseControl control(game, Retry);
+    CHECK(control.pause());
+    State open = game.state();
+    open.wheel = true;
+    game.change(open);
+    control.touched();
+    game.setup.stop_at = game.now;
+    game.setup.broken_from = game.now + 100;
+    CHECK(!control.resume() && !control.leave());
+    CHECK(game.taps == 0 && game.wrong.empty());
+
+    // The same if the look that saw it was not its own.
+    SimGame other({ .start = { .paused = true } });
+    PauseControl second(other, Retry);
+    CHECK(second.pause());
+    second.saw({ .wheel = true });
+    other.setup.stop_at = other.now;
+    other.setup.broken_from = other.now;
+    CHECK(!second.resume() && other.taps == 0);
+
+    // Not covered: one tap, and leave() neither taps nor looks again.
+    SimGame open_button({ .start = { .paused = true } });
+    PauseControl third(open_button, Retry);
+    CHECK(third.pause());
+    open_button.setup.stop_at = open_button.now;
+    open_button.setup.broken_from = open_button.now;
+    CHECK(!third.resume());
+    const int looks = open_button.looks;
+    CHECK(!third.leave() && open_button.looks == looks);
+    CHECK(open_button.taps == 1 && open_button.state().clean() && open_button.wrong.empty());
+    return 0;
+}
+
+// Giving up on a button that stays covered is not final: Stop much later tries again.
+static int test_after_giving_up()
+{
+    SimGame game({ .start = { .paused = true }, .covered_until = 300'000 });
+    PauseControl control(game, Retry);
+    CHECK(!control.resume());
+    CHECK(game.now >= 60'000 && game.now <= 65'000 && game.taps == 0);
+
+    game.now = 400'000;
+    game.setup.stop_at = game.now;
+    CHECK(control.leave());
+    CHECK(game.state().clean() && game.now <= 402'000);
+    return 0;
+}
+
+// Tries used up before Stop do not count after it.
+static int test_stop_while_trying()
+{
+    SimGame game({ .start = { .paused = true }, .covered_until = 63'000, .stop_at = 59'000 });
+    PauseControl control(game, Retry);
+    CHECK(control.resume() && game.state().clean());
+    const int looks = game.looks;
+    CHECK(control.leave() && game.looks == looks);
+    return 0;
+}
+
+static int test_no_speed_button()
+{
+    for (int64_t stop_at : { int64_t { 0 }, Never }) {
+        SimGame game({ .start = { .paused = true }, .no_speed_button = true, .stop_at = stop_at });
+        PauseControl control(game, Retry);
+        CHECK(control.resume() && !game.state().paused && game.clears == 0);
+    }
+    SimGame game({ .start = { .paused = true }, .no_speed_button = true });
+    CHECK(!PauseControl(game, Retry).clear() && game.state().paused && game.now <= 5000);
+    return 0;
+}
+
+static int test_clear()
+{
+    for (const State& start : start_states()) {
+        SimGame game({ .start = start });
+        PauseControl control(game, Retry);
+        control.touched();
+        CHECK(control.clear() && game.clears == 1 && game.wrong.empty());
+        CHECK(game.state().paused == start.paused && !game.state().card && !game.state().oper && !game.state().wheel);
+    }
+
+    // What was just seen needs no waiting.
+    SimGame clean({ .start = { .paused = true } });
+    clean.now = 10'000;
+    PauseControl control(clean, Retry);
+    control.touched();
+    control.result_seen();
+    CHECK(control.clear() && clean.now <= 10'200 && clean.taps == 0);
+
+    SimGame stopped({ .start = { .paused = true, .card = true }, .stop_at = 0 });
+    CHECK(!PauseControl(stopped, Retry).clear() && stopped.taps == 0 && stopped.looks == 0);
+    return 0;
+}
+
+int main()
+{
+    int failed = 0;
+    for (auto test : { test_slow_connection,
+                       test_covered_then_blind,
+                       test_after_giving_up,
+                       test_stop_while_trying,
+                       test_no_speed_button,
+                       test_clear,
+                       test_sweep }) {
+        failed += test() != 0;
+    }
+    return failed;
+}

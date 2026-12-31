@@ -64,20 +64,43 @@ static asst::fast::CardKind card_kind(const DeploymentOper& card, const std::str
     return name == wanted.name ? asst::fast::CardKind::Wanted : asst::fast::CardKind::Other;
 }
 
-asst::FastBattleGame::FastBattleGame(BattleProcessTask& task, fast::ChainRange range, int64_t started_at) :
+asst::FastBattleGame::FastBattleGame(BattleProcessTask& task) :
     m_task(task),
-    m_range(range),
-    m_started_at(started_at),
-    m_triggered_at(BattleProcessTask::steady_now_ms()),
-    m_reports(range.end - range.begin),
-    m_pause(
-        *this,
-        Config.get_options().fast_battle.resume_retry_ms,
-        6 * Config.get_options().fast_battle.resume_retry_ms),
-    m_pause_button(to_pos(center_of(Task.get("BattlePause")->specific_rect))),
-    // Cards from before the chain, in case BulletTime left one selected.
-    m_cards(card_positions(task.m_cur_deployment_opers))
+    m_started_at(BattleProcessTask::steady_now_ms()),
+    m_pause(*this, Config.get_options().fast_battle.resume_retry_ms),
+    m_pause_button(to_pos(center_of(Task.get("BattlePause")->specific_rect)))
 {
+}
+
+asst::FastBattleGame::~FastBattleGame()
+{
+    try {
+        // Ordinary code may have deployed or selected a card since the chain read them.
+        m_cards = card_positions(m_task.m_cur_deployment_opers);
+        if (!m_pause.leave() && in_battle()) {
+            LogError << __FUNCTION__ << "| gave up, the game may still be paused";
+        }
+    }
+    catch (const std::exception& e) {
+        LogError << __FUNCTION__ << "| the game may still be paused:" << e.what();
+    }
+    catch (...) {
+        LogError << __FUNCTION__ << "| the game may still be paused";
+    }
+}
+
+void asst::FastBattleGame::begin_chain(fast::ChainRange range)
+{
+    m_range = range;
+    m_triggered_at = now_ms();
+    m_reports.assign(range.end - range.begin, Report {});
+    m_pause.forget();
+    m_attempt.reset();
+    m_clean.release();
+    // Cards from before the chain, in case BulletTime left one selected.
+    m_cards = card_positions(m_task.m_cur_deployment_opers);
+    m_usable_card.reset();
+    m_selected_card.reset();
 }
 
 // ———————————————— screen ————————————————
@@ -86,12 +109,12 @@ bool asst::FastBattleGame::refresh_image()
 {
     const auto ctrler = m_task.ctrler();
 
-    if (lost_control()) {
-        return false; // reported already
-    }
     // Not get_image(): after Stop that returns the old picture.
     if (stop_requested()) {
         return ctrler->screencap_after_stop();
+    }
+    if (m_connection_lost) {
+        return false; // reported already
     }
     if (ctrler->screencap_or_reconnect(__FUNCTION__, &m_reconnect_ms)) {
         return true;
@@ -99,7 +122,7 @@ bool asst::FastBattleGame::refresh_image()
     // It also fails when Stop cuts it short, and then the connection may be fine.
     if (!stop_requested()) {
         LogError << __FUNCTION__ << "| connection lost";
-        m_task.m_lost_control = true;
+        m_connection_lost = true;
     }
     return false;
 }
@@ -132,16 +155,17 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
 
         const auto picture = to_picture(screen.image);
         if (fast::shows_play_icon(picture)) {
-            screen.icon = fast::PauseIcon::Paused;
+            screen.view.icon = fast::PauseIcon::Paused;
         }
         else if (m_task.check_pause_button(screen.image)) {
-            screen.icon = fast::PauseIcon::Running;
+            screen.view.icon = fast::PauseIcon::Running;
         }
         else {
-            screen.wheel = fast::find_cancel_button(picture).has_value();
+            screen.view.wheel = fast::find_cancel_button(picture).has_value();
         }
         // The speed button is greyed out while something is selected.
-        screen.selected = screen.icon != fast::PauseIcon::Hidden && !battle->speed_button;
+        screen.view.selected = screen.view.icon != fast::PauseIcon::Hidden && !battle->speed_button;
+        m_pause.saw(screen.view);
         return screen;
     }
 
@@ -187,19 +211,34 @@ std::optional<asst::FastBattleGame::Screen>
         bool lost_control() override { return game.lost_control(); }
     } waiter(*this, wanted);
 
-    return fast::wait_until_still(waiter, timeout_ms, m_resuming) ? std::move(waiter.screen) : std::nullopt;
+    if (!fast::wait_until_still(waiter, timeout_ms)) {
+        return std::nullopt;
+    }
+    m_pause.result_seen();
+    return std::move(waiter.screen);
 }
 
-std::optional<asst::fast::PauseIcon> asst::FastBattleGame::look()
+std::optional<asst::fast::PauseView> asst::FastBattleGame::look()
 {
-    const auto screen = take_screen();
+    auto screen = take_screen();
     if (!screen) {
         return std::nullopt;
     }
-    if (screen->icon == fast::PauseIcon::Hidden && !screen->wheel) {
-        m_task.check_in_battle(screen->image); // closes story dialogs
+    m_seen = *std::move(screen);
+    if (m_seen.view.icon == fast::PauseIcon::Hidden && !m_seen.view.wheel) {
+        m_task.check_in_battle(m_seen.image); // closes story dialogs
     }
-    return screen->icon;
+    return m_seen.view;
+}
+
+void asst::FastBattleGame::keep()
+{
+    m_kept = m_seen.image;
+}
+
+bool asst::FastBattleGame::still()
+{
+    return fast::same_view(to_picture(m_kept), to_picture(m_seen.image));
 }
 
 bool asst::FastBattleGame::tap_pause()
@@ -223,15 +262,14 @@ bool asst::FastBattleGame::stop_requested()
     return m_task.need_exit();
 }
 
-bool asst::FastBattleGame::lost_control()
+bool asst::FastBattleGame::connection_lost()
 {
-    return m_task.m_lost_control || m_task.m_stop_limit.over(stop_requested(), now_ms());
+    return m_connection_lost;
 }
 
-void asst::FastBattleGame::give_up()
+bool asst::FastBattleGame::lost_control()
 {
-    LogError << __FUNCTION__ << "| the game does not resume, end the strategy";
-    m_task.m_lost_control = true;
+    return m_connection_lost || m_does_not_resume;
 }
 
 // ———————————————— input ————————————————
@@ -239,6 +277,13 @@ void asst::FastBattleGame::give_up()
 bool asst::FastBattleGame::send(const std::vector<fast::TouchStep>& steps)
 {
     return m_task.ctrler()->run_touch_steps(steps);
+}
+
+bool asst::FastBattleGame::send_action(const std::vector<fast::TouchStep>& steps)
+{
+    const bool sent = send(steps);
+    m_pause.touched();
+    return sent;
 }
 
 std::vector<asst::fast::TouchStep> asst::FastBattleGame::tap(const Point& at) const
@@ -280,7 +325,6 @@ bool asst::FastBattleGame::pause()
 {
     LogTraceFunction;
 
-    m_may_be_paused = true;
     if (!confirm_paused()) {
         LogWarn << __FUNCTION__ << "| the game did not pause";
         return false;
@@ -297,24 +341,19 @@ bool asst::FastBattleGame::resume()
 {
     LogTraceFunction;
 
-    m_resuming = true;
-    // A selection would keep the game at 1/5 speed, and the direction wheel covers the pause button.
-    if (!clear_selection()) {
-        LogWarn << __FUNCTION__ << "| could not clear the selection";
-    }
+    m_clean.release();
     const int64_t tapped_before = m_pause.last_tap_ms();
-    const bool running = m_pause.resume();
-    m_resuming = false;
-
-    if (!running) {
-        LogError << __FUNCTION__ << "| could not see the game resume";
+    if (!m_pause.resume()) {
+        if (in_battle()) {
+            LogError << __FUNCTION__ << "| could not see the game resume";
+            m_does_not_resume = true;
+        }
         return false;
     }
     if (m_task.m_use_game_clock) {
         const bool tapped = m_pause.last_tap_ms() != tapped_before;
         m_task.m_game_clock.resume(tapped ? m_pause.last_tap_ms() : now_ms());
     }
-    m_may_be_paused = false;
     for (auto& report : m_reports) {
         if (report.input_at >= 0 && report.resumed_at < 0) {
             report.resumed_at = now_ms();
@@ -323,114 +362,59 @@ bool asst::FastBattleGame::resume()
     return true;
 }
 
-void asst::FastBattleGame::leave_running() noexcept
-{
-    if (!m_may_be_paused) {
-        return;
-    }
-    try {
-        if (m_ordinary_code) {
-            // It may have paused the game just now, and the screen may not show it yet.
-            m_pause.pressed_elsewhere();
-        }
-        // The battle may have been taken for over by mistake, so look again. This presses nothing.
-        take_screen();
-        if (in_battle() && !fast::resume_surely(*this)) {
-            LogError << __FUNCTION__ << "| gave up, the game may still be paused";
-        }
-    }
-    catch (const std::exception& e) {
-        LogError << __FUNCTION__ << "| the game may still be paused:" << e.what();
-    }
-    catch (...) {
-        LogError << __FUNCTION__ << "| the game may still be paused";
-    }
-}
-
-void asst::FastBattleGame::ensure_running(BattleProcessTask& task) noexcept
-{
-    try {
-        FastBattleGame game(task, {}, BattleProcessTask::steady_now_ms());
-        game.m_may_be_paused = true;
-        game.m_ordinary_code = true;
-        game.leave_running();
-    }
-    catch (const std::exception& e) {
-        LogError << __FUNCTION__ << "| the game may still be paused:" << e.what();
-    }
-}
-
 bool asst::FastBattleGame::clear_selection()
 {
-    static constexpr int MaxTaps = 4; // wheel, operator, card, and one that missed
-
-    const auto visible = [](const Screen& s) {
-        return s.wheel || s.icon != fast::PauseIcon::Hidden;
-    };
-    const auto tap_and_wait = [&](const std::vector<fast::TouchStep>& steps, const Screen& before) {
-        send(steps);
-        // A second tap on a card selects it again, so give the first one time to show.
-        wait_screen(
-            [&](const Screen& s) { return visible(s) && (before.wheel ? !s.wheel : !s.selected); },
-            Config.get_options().fast_battle.resume_retry_ms);
-    };
-
     m_clean.release();
-    for (int taps = 0;; ++taps) {
-        const auto screen = wait_screen(visible, VerifyTimeoutMs);
-        if (!screen) {
-            return false;
-        }
-        const auto picture = to_picture(screen->image);
-        if (!screen->wheel && !screen->selected) {
-            m_selected_card.reset();
-            if (m_attempt && m_attempt->panel == fast::PanelEnd::NotSeen) {
-                m_attempt->panel = fast::PanelEnd::ClosedItself;
-            }
-            m_task.m_in_bullet_time = false;
-            m_task.note_game_slowed(false);
-            m_clean = screen->image;
-            return true;
-        }
-        if (taps == MaxTaps) {
-            return false;
-        }
+    return m_pause.clear();
+}
 
-        fast::Selection seen { .wheel = screen->wheel, .selected = screen->selected };
-        std::optional<fast::Pos> card;
-        if (screen->selected) {
-            seen.retreat_button = fast::shows_retreat_button(picture, to_pos(m_task.m_retreat_button_pos));
-            if (const auto cards = find_cards(screen->image)) {
-                card = fast::raised_card(m_cards, card_positions(*cards));
-            }
-            if (!card) {
-                card = m_selected_card;
-            }
-            seen.card = card.has_value();
-        }
+void asst::FastBattleGame::cleared()
+{
+    m_selected_card.reset();
+    if (m_attempt && m_attempt->panel == fast::PanelEnd::NotSeen) {
+        m_attempt->panel = fast::PanelEnd::ClosedItself;
+    }
+    m_task.m_in_bullet_time = false;
+    m_task.note_game_slowed(false);
+    m_clean = m_seen.image;
+}
 
-        const int hold_ms = Config.get_options().fast_battle.hold_ms;
-        switch (fast::what_to_undo(seen)) {
-        case fast::Undo::Nothing:
-            break;
-        case fast::Undo::CancelDeployment:
-            if (const auto cancel = fast::find_cancel_button(picture)) {
-                LogInfo << __FUNCTION__ << "| cancel the deployment";
-                tap_and_wait(fast::tap(*cancel, hold_ms), *screen);
-            }
-            break;
-        case fast::Undo::DeselectCard:
-            LogInfo << __FUNCTION__ << "| deselect the card";
-            tap_and_wait(fast::tap(*card, hold_ms), *screen);
-            break;
-        case fast::Undo::DeselectOperator:
-            LogInfo << __FUNCTION__ << "| deselect the operator";
-            if (m_attempt) {
-                m_attempt->panel = fast::PanelEnd::StillOpen;
-            }
-            tap_and_wait(tap(center_of(Task.get("BattleCancelSelection")->specific_rect)), *screen);
-            break;
+void asst::FastBattleGame::undo()
+{
+    const auto picture = to_picture(m_seen.image);
+    fast::Selection seen { .wheel = m_seen.view.wheel, .selected = m_seen.view.selected };
+    std::optional<fast::Pos> card;
+    if (seen.selected) {
+        seen.retreat_button = fast::shows_retreat_button(picture, to_pos(m_task.m_retreat_button_pos));
+        if (const auto cards = find_cards(m_seen.image)) {
+            card = fast::raised_card(m_cards, card_positions(*cards));
         }
+        if (!card) {
+            card = m_selected_card;
+        }
+        seen.card = card.has_value();
+    }
+
+    switch (fast::what_to_undo(seen)) {
+    case fast::Undo::Nothing:
+        break;
+    case fast::Undo::CancelDeployment:
+        if (const auto cancel = fast::find_cancel_button(picture)) {
+            LogInfo << __FUNCTION__ << "| cancel the deployment";
+            send(fast::tap(*cancel, Config.get_options().fast_battle.hold_ms));
+        }
+        break;
+    case fast::Undo::DeselectCard:
+        LogInfo << __FUNCTION__ << "| deselect the card";
+        send(fast::tap(*card, Config.get_options().fast_battle.hold_ms));
+        break;
+    case fast::Undo::DeselectOperator:
+        LogInfo << __FUNCTION__ << "| deselect the operator";
+        if (m_attempt) {
+            m_attempt->panel = fast::PanelEnd::StillOpen;
+        }
+        send(tap(center_of(Task.get("BattleCancelSelection")->specific_rect)));
+        break;
     }
 }
 
@@ -608,9 +592,6 @@ bool asst::FastBattleGame::run_normal(size_t index)
     const Action& action = m_task.get_combat_data().actions.at(index);
     Report& report = m_reports.at(index - m_range.begin);
 
-    // An exception in here can leave the game paused as well.
-    m_may_be_paused = true;
-    m_ordinary_code = true;
     bool done = false;
     switch (check_attempt(index)) {
     case Earlier::Done:
@@ -629,8 +610,6 @@ bool asst::FastBattleGame::run_normal(size_t index)
         }
         break;
     }
-    // It cannot unpause after Stop, so then the guard has to look.
-    m_may_be_paused = stop_requested();
     return done;
 }
 
@@ -715,12 +694,12 @@ bool asst::FastBattleGame::deploy(size_t index, Report& report)
     }
 
     m_attempt = Attempt { .index = index, .location = location, .oper = oper, .cards_before = m_cards.size() };
-    const bool sent = send(steps);
+    const bool sent = send_action(steps);
     note_input(report);
 
     const auto screen = wait_screen(
         [&](const Screen& s) {
-            return s.icon == fast::PauseIcon::Paused && !s.selected &&
+            return s.view.icon == fast::PauseIcon::Paused && !s.view.selected &&
                    card_state(s.image, *m_attempt) == fast::CardState::Gone;
         },
         VerifyTimeoutMs);
@@ -739,9 +718,10 @@ bool asst::FastBattleGame::select_card()
         return false;
     }
     m_selected_card = m_usable_card;
-    send(fast::tap(*m_usable_card, Config.get_options().fast_battle.hold_ms));
-    const auto screen =
-        wait_screen([](const Screen& s) { return s.icon == fast::PauseIcon::Paused && s.selected; }, VerifyTimeoutMs);
+    send_action(fast::tap(*m_usable_card, Config.get_options().fast_battle.hold_ms));
+    const auto screen = wait_screen(
+        [](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && s.view.selected; },
+        VerifyTimeoutMs);
     if (!screen) {
         LogWarn << __FUNCTION__ << "| the card was not selected";
         m_selected_card.reset();
@@ -772,7 +752,9 @@ bool asst::FastBattleGame::select_operator(const Point& location, Report& report
         fast::select_step(m_pause_button, to_pos(tile->second.pos), options.select_gap_ms, options.hold_ms);
     // Selecting the operator deselects the card. If it did not, the card is still raised and can be seen.
     m_selected_card.reset();
-    return send_through_pause(steps, options.select_gap_ms);
+    const bool sent = send_through_pause(steps, options.select_gap_ms);
+    m_pause.touched();
+    return sent;
 }
 
 bool asst::FastBattleGame::press_operator_button(
@@ -782,10 +764,11 @@ bool asst::FastBattleGame::press_operator_button(
     Report& report)
 {
     m_attempt = Attempt { .index = index, .location = location };
-    m_attempt->tapped = send(tap(button));
+    m_attempt->tapped = send_action(tap(button));
     note_input(report);
-    const auto closed =
-        wait_screen([](const Screen& s) { return s.icon == fast::PauseIcon::Paused && !s.selected; }, VerifyTimeoutMs);
+    const auto closed = wait_screen(
+        [](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && !s.view.selected; },
+        VerifyTimeoutMs);
     if (!closed) {
         LogWarn << __FUNCTION__ << "| the operator's panel is still open";
         return false;
@@ -803,7 +786,7 @@ bool asst::FastBattleGame::use_skill(size_t index, Report& report)
     }
     const auto selected = wait_screen(
         [&](const Screen& s) {
-            return s.icon == fast::PauseIcon::Paused && s.selected &&
+            return s.view.icon == fast::PauseIcon::Paused && s.view.selected &&
                    BattleProcessTask::is_skill_button_ready(
                        m_task.get_top_view(s.image, true, m_task.m_has_multi_stages));
         },
@@ -824,7 +807,7 @@ bool asst::FastBattleGame::retreat(size_t index, Report& report)
     }
     const auto selected = wait_screen(
         [&](const Screen& s) {
-            return s.icon == fast::PauseIcon::Paused && s.selected &&
+            return s.view.icon == fast::PauseIcon::Paused && s.view.selected &&
                    fast::shows_retreat_button(to_picture(s.image), to_pos(m_task.m_retreat_button_pos));
         },
         VerifyTimeoutMs);

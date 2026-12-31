@@ -42,6 +42,12 @@ bool asst::BattleProcessTask::_run()
         return false;
     }
 
+    // Leaves the game running on every way out from here, as Stop can come while any code has it paused.
+    std::unique_ptr<FastBattleGame> fast_game;
+    if (get_combat_data().fast_input) {
+        fast_game = std::make_unique<FastBattleGame>(*this);
+    }
+
     if (!update_deployment(true)) {
         Log.error("update deployment failed");
         return false;
@@ -50,8 +56,8 @@ bool asst::BattleProcessTask::_run()
     to_group();
 
     m_use_game_clock = get_combat_data().fast_input;
-    if (get_combat_data().fast_input) {
-        run_fast_actions();
+    if (fast_game) {
+        run_fast_actions(*fast_game);
     }
     else {
         size_t action_size = get_combat_data().actions.size();
@@ -74,8 +80,6 @@ void asst::BattleProcessTask::clear()
 
     m_oper_in_group.clear();
     m_in_bullet_time = false;
-    m_lost_control = false;
-    m_stop_limit = fast::StopLimit(AfterStopLimitMs);
 }
 
 bool asst::BattleProcessTask::set_stage_name(const std::string& stage_name)
@@ -605,7 +609,7 @@ bool asst::BattleProcessTask::wait_deployable(const Action& action, cv::Mat imag
     return true;
 }
 
-void asst::BattleProcessTask::run_fast_actions()
+void asst::BattleProcessTask::run_fast_actions(FastBattleGame& game)
 {
     LogTraceFunction;
 
@@ -617,22 +621,9 @@ void asst::BattleProcessTask::run_fast_actions()
         fields.emplace_back(action.fast);
     }
 
-    // Stop can also leave the game paused outside a chain: the ordinary code then no longer unpauses it.
-    struct RunningGuard
-    {
-        BattleProcessTask& task;
-
-        ~RunningGuard()
-        {
-            if (task.m_game_clock.paused()) {
-                FastBattleGame::ensure_running(task);
-            }
-        }
-    } guard { *this };
-
-    const int64_t started_at = steady_now_ms();
+    game.start_timing();
     for (const auto& range : fast::group_chains(views)) {
-        if (need_exit() || !m_in_battle || m_lost_control) {
+        if (need_exit() || !m_in_battle || game.lost_control()) {
             break;
         }
         const Action& first = actions.at(range.begin);
@@ -645,15 +636,15 @@ void asst::BattleProcessTask::run_fast_actions()
             }
         }
         else {
-            run_fast_chain(range, fields, started_at);
+            run_fast_chain(game, range, fields);
         }
     }
 }
 
 void asst::BattleProcessTask::run_fast_chain(
+    FastBattleGame& game,
     fast::ChainRange range,
-    const std::vector<fast::FastFields>& fields,
-    int64_t started_at)
+    const std::vector<fast::FastFields>& fields)
 {
     LogTraceFunction;
 
@@ -676,19 +667,8 @@ void asst::BattleProcessTask::run_fast_chain(
         return;
     }
 
-    FastBattleGame game(*this, range, started_at);
-    std::vector<fast::ActionOutcome> outcomes;
-    {
-        // Runs on exceptions too: the game must not stay paused.
-        struct RunningGuard
-        {
-            FastBattleGame& game;
-
-            ~RunningGuard() { game.leave_running(); }
-        } guard { game };
-
-        outcomes = fast::run_chain(game, range, fields);
-    }
+    game.begin_chain(range);
+    const auto outcomes = fast::run_chain(game, range, fields);
 
     for (size_t i = range.begin; i < range.end; ++i) {
         const auto outcome = outcomes.at(i - range.begin);
@@ -699,7 +679,7 @@ void asst::BattleProcessTask::run_fast_chain(
         }
     }
 
-    if (m_lost_control) {
+    if (game.lost_control()) {
         return;
     }
     // Only the first action of a chain can have a delay.

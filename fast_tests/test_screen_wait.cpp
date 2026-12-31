@@ -54,39 +54,37 @@ static int test_shows()
 {
     FakeScreen screen;
     screen.shows_at = 300;
-    CHECK(wait_until_still(screen, Timeout, false) && screen.now >= 360 && screen.now <= 400);
+    CHECK(wait_until_still(screen, Timeout) && screen.now >= 360 && screen.now <= 400);
 
     FakeScreen moving;
     moving.shows_at = 300;
     moving.rests_at = 500;
-    CHECK(wait_until_still(moving, Timeout, false) && moving.now >= 560 && moving.now <= 660);
+    CHECK(wait_until_still(moving, Timeout) && moving.now >= 560 && moving.now <= 660);
 
     FakeScreen restless; // skill effects can move for ever
     restless.rests_at = Never;
     restless.shows_at = 0;
-    CHECK(wait_until_still(restless, Timeout, false) && restless.now >= 600 && restless.now <= 700);
+    CHECK(wait_until_still(restless, Timeout) && restless.now >= 600 && restless.now <= 700);
 
     FakeScreen never;
-    CHECK(!wait_until_still(never, Timeout, false) && never.now >= Timeout && never.now <= Timeout + 20);
+    CHECK(!wait_until_still(never, Timeout) && never.now >= Timeout && never.now <= Timeout + 20);
     return 0;
 }
 
 static int test_slow_looks()
 {
-    for (bool after_stop : { false, true }) {
-        for (int look_ms : { 500, 1500, 3000 }) {
-            FakeScreen never;
-            never.look_ms = look_ms;
-            CHECK(!wait_until_still(never, 500, after_stop));
-            CHECK(never.now <= 500 + look_ms);
+    for (int look_ms : { 500, 1500, 3000 }) {
+        FakeScreen never;
+        never.look_ms = look_ms;
+        CHECK(!wait_until_still(never, 500));
+        CHECK(never.now <= 500 + look_ms);
 
-            // Slow is not failed: what shows is still accepted.
-            FakeScreen shows;
-            shows.look_ms = look_ms;
-            shows.shows_at = 0;
-            CHECK(wait_until_still(shows, 500, after_stop));
-            CHECK(shows.looks == 2);
-        }
+        // Slow is not failed: what shows is still accepted.
+        FakeScreen shows;
+        shows.look_ms = look_ms;
+        shows.shows_at = 0;
+        CHECK(wait_until_still(shows, 500));
+        CHECK(shows.looks == 2);
     }
     return 0;
 }
@@ -97,15 +95,8 @@ static int test_failing_looks()
         FakeScreen failing;
         failing.look_ms = look_ms;
         failing.fails_from = 0;
-        CHECK(!wait_until_still(failing, Timeout, false));
+        CHECK(!wait_until_still(failing, Timeout));
         CHECK(failing.now <= Timeout + look_ms);
-
-        FakeScreen stopped = {};
-        stopped.look_ms = look_ms;
-        stopped.fails_from = 0;
-        stopped.stop_at = 0;
-        CHECK(!wait_until_still(stopped, Timeout, true));
-        CHECK(stopped.now <= Timeout + look_ms);
     }
     return 0;
 }
@@ -116,22 +107,22 @@ static int test_reconnect()
     FakeScreen screen;
     screen.reconnect_on = 10;
     screen.shows_at = 60'000 + 1000;
-    CHECK(wait_until_still(screen, Timeout, false));
+    CHECK(wait_until_still(screen, Timeout));
 
     FakeScreen never;
     never.reconnect_on = 10;
-    CHECK(!wait_until_still(never, Timeout, false));
+    CHECK(!wait_until_still(never, Timeout));
     CHECK(never.now >= 60'000 + Timeout && never.now <= 60'000 + Timeout + 20);
 
     FakeScreen again;
     again.reconnect_every = 1;
-    CHECK(!wait_until_still(again, Timeout, false));
+    CHECK(!wait_until_still(again, Timeout));
     CHECK(again.looks <= 2);
 
     FakeScreen stopped;
     stopped.reconnect_on = 1;
     stopped.stop_at = 100;
-    CHECK(!wait_until_still(stopped, Timeout, true) && stopped.looks == 1);
+    CHECK(!wait_until_still(stopped, Timeout) && stopped.looks == 1);
     return 0;
 }
 
@@ -139,32 +130,27 @@ static int test_gives_up()
 {
     FakeScreen stopped;
     stopped.stop_at = 100;
-    CHECK(!wait_until_still(stopped, Timeout, false) && stopped.now == 100);
+    CHECK(!wait_until_still(stopped, Timeout) && stopped.now == 100);
+
+    // Not one more look, which can take seconds on a broken connection.
+    FakeScreen before;
+    before.stop_at = 0;
+    CHECK(!wait_until_still(before, Timeout) && before.looks == 0);
 
     FakeScreen ended;
     ended.end_at = 100;
-    CHECK(!wait_until_still(ended, Timeout, true) && ended.now == 100);
+    CHECK(!wait_until_still(ended, Timeout) && ended.now == 100);
 
     FakeScreen lost;
     lost.lost_at = 100;
-    CHECK(!wait_until_still(lost, Timeout, true) && lost.now == 100);
-    return 0;
-}
-
-static int test_stop_limit()
-{
-    StopLimit limit(7000);
-    CHECK(!limit.over(false, 1000) && !limit.over(false, 100'000));
-    CHECK(!limit.over(true, 100'000) && !limit.over(true, 106'999));
-    CHECK(limit.over(true, 107'000) && limit.over(true, 200'000));
+    CHECK(!wait_until_still(lost, Timeout) && lost.now == 100);
     return 0;
 }
 
 int main()
 {
     int failed = 0;
-    for (auto test :
-         { test_shows, test_slow_looks, test_failing_looks, test_reconnect, test_gives_up, test_stop_limit }) {
+    for (auto test : { test_shows, test_slow_looks, test_failing_looks, test_reconnect, test_gives_up }) {
         failed += test() != 0;
     }
     return failed;
