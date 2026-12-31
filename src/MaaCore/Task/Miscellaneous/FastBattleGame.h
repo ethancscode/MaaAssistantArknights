@@ -14,6 +14,7 @@
 #include "FastBattle/PauseControl.h"
 #include "FastBattle/ScreenCheck.h"
 #include "FastBattle/ScreenWait.h"
+#include "FastBattle/StepView.h"
 #include "FastBattle/TouchSteps.h"
 #include "MaaUtils/NoWarningCVMat.hpp"
 
@@ -23,7 +24,7 @@ class BattleProcessTask;
 
 // The real game during a fast_input strategy. Its destructor is the only guard on every way out: unless the battle is
 // over, it leaves the game running with nothing selected, whether a chain or ordinary code left it otherwise.
-class FastBattleGame final : public fast::IChainGame, private fast::IPauseScreen
+class FastBattleGame final : public fast::IChainGame, private fast::IPauseScreen, private fast::ICardScreen
 {
 public:
     explicit FastBattleGame(BattleProcessTask& task);
@@ -93,6 +94,12 @@ private:
     virtual bool connection_lost() override;
     virtual int64_t now_ms() override;
 
+    // ICardScreen
+    virtual bool card_selected() const override;
+    virtual bool card_usable() const override;
+    virtual bool read_cards() override;
+    virtual bool select_card() override;
+
     // Takes a new screenshot. Reconnects if need be, which can take a minute.
     bool refresh_image();
     std::optional<Screen> take_screen();
@@ -110,9 +117,6 @@ private:
     // Updates the cards. False if it failed or one of them is unknown.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
-    bool select_card();
-    // Selects a card, which slows the game and moves the camera, or nothing if no card can be selected.
-    bool enter_step_view();
     bool select_operator(const Point& location, Report& report);
     bool press_operator_button(const Point& button, size_t index, const Point& location, Report& report);
 
@@ -156,7 +160,7 @@ private:
 
     Screen m_seen;                            // the last look of m_pause
     cv::Mat m_kept;                           // an earlier one, to compare
-    cv::Mat m_clean;                          // with nothing selected; empty once it is outdated
+    cv::Mat m_clean;                          // the last one with nothing selected
     std::vector<fast::Pos> m_cards;           // every card, as last seen with nothing selected
     std::optional<fast::Pos> m_usable_card;   // one that can be selected
     std::optional<fast::Pos> m_selected_card; // the card selected by select_card()

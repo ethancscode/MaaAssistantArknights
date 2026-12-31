@@ -454,22 +454,30 @@ void asst::FastBattleGame::undo()
 
 // ———————————————— steps ————————————————
 
-bool asst::FastBattleGame::enter_step_view()
+bool asst::FastBattleGame::card_selected() const
 {
-    if (m_clean.empty()) {
-        if (!clear_selection()) {
-            return false;
-        }
-        read_hotbar(m_clean);
+    return m_selected_card && !m_clean.empty();
+}
+
+bool asst::FastBattleGame::card_usable() const
+{
+    return m_usable_card.has_value();
+}
+
+bool asst::FastBattleGame::read_cards()
+{
+    if (!clear_selection()) {
+        return false;
     }
-    return m_selected_card || select_card() || clear_selection();
+    read_hotbar(m_clean);
+    return true;
 }
 
 bool asst::FastBattleGame::step(int frames)
 {
     LogTraceFunction;
 
-    if (!enter_step_view()) {
+    if (!fast::enter_step_view(*this)) {
         return false;
     }
     const bool slowed = m_selected_card.has_value();
@@ -498,20 +506,20 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
     LogTraceFunction;
 
     ++m_until_looks;
-    if (!enter_step_view()) {
+    if (!fast::enter_step_view(*this)) {
         return false;
     }
-    const bool card_selected = m_selected_card.has_value();
-    if (m_usable_card && !card_selected) {
+    const bool selected = card_selected();
+    if (card_usable() && !selected) {
         LogWarn << __FUNCTION__ << "| no card selected, so the picture cannot match" << VAR(m_until_looks);
         return false;
     }
     const auto screen = wait_screen(
-        [&](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && s.view.selected == card_selected; },
+        [&](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && s.view.selected == selected; },
         VerifyTimeoutMs);
     if (!screen) {
         LogWarn << __FUNCTION__ << "| no usable screenshot" << VAR(m_until_looks);
-        // What is selected is not known, so the next step finds out.
+        // What is selected is not known, so card_selected() must not say so any more.
         m_clean.release();
         return false;
     }
@@ -519,7 +527,7 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
     const double score = picture_score(screen->image, until);
     const bool matched = score >= until.threshold;
     LogInfo << __FUNCTION__ << VAR(matched) << VAR(score) << VAR(until.threshold) << VAR(m_until_looks)
-            << VAR(card_selected);
+            << VAR(selected);
     if (matched) {
         m_until_looks = 0;
     }
@@ -654,8 +662,6 @@ bool asst::FastBattleGame::run_paused(size_t index)
         // The runner resumes next, which clears whatever is left of the action. Then run_normal() checks again.
         LogWarn << __FUNCTION__ << "| the action was not seen to take effect" << index;
     }
-    // It can have changed the hotbar, which moves the cards.
-    m_clean.release();
     return done;
 }
 
