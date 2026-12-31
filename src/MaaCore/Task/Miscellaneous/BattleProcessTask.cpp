@@ -234,11 +234,12 @@ bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, s
 bool asst::BattleProcessTask::do_action(
     const battle::copilot::Action& action,
     size_t index,
-    const std::function<bool()>& wait)
+    const std::function<bool()>& wait,
+    const json::object& timing)
 {
     LogTraceFunction;
 
-    notify_action(action);
+    notify_action(action, timing);
 
     thread_local auto prev_frame_time = std::chrono::steady_clock::time_point {};
     static const auto min_frame_interval =
@@ -641,7 +642,7 @@ void asst::BattleProcessTask::run_fast_actions(FastBattleGame& game)
                 const auto wait = [&] {
                     return game.wait_normal([&] { return wait_condition(actions.at(i)); });
                 };
-                if (!do_action(actions.at(i), i, wait)) {
+                if (!do_action(actions.at(i), i, wait, game.start_time())) {
                     LogWarn << __FUNCTION__ << "| the action was not done" << i;
                 }
                 game.ordinary_code_ran();
@@ -671,14 +672,19 @@ void asst::BattleProcessTask::run_fast_chain(
         LogWarn << __FUNCTION__ << "| the wait failed, the chain is not run" << range.begin;
         return;
     }
+    game.note_trigger(steady_now_ms());
     if (first.pre_delay > 0) {
         sleep_and_do_strategy(first.pre_delay);
+        // Waiting on purpose is not part of the reaction.
+        game.note_trigger(steady_now_ms());
         if (first.type == ActionType::Deploy) {
             update_deployment();
         }
     }
     if (first.type == ActionType::UseSkill) {
-        wait_skill_ready(first);
+        if (const auto ready_at = wait_skill_ready(first)) {
+            game.note_trigger(*ready_at);
+        }
     }
     game.ordinary_code_ran();
     if (!fast::battle_goes_on(game)) {
@@ -705,7 +711,7 @@ void asst::BattleProcessTask::run_fast_chain(
     game.ordinary_code_ran();
 }
 
-bool asst::BattleProcessTask::wait_skill_ready(const Action& action)
+std::optional<int64_t> asst::BattleProcessTask::wait_skill_ready(const Action& action)
 {
     LogTraceFunction;
 
@@ -713,26 +719,27 @@ bool asst::BattleProcessTask::wait_skill_ready(const Action& action)
     // Then, and for an operator that is not on the field, the chain itself finds out.
     const auto location = find_oper_location(action);
     if (m_in_bullet_time || !location) {
-        return true;
+        return steady_now_ms();
     }
 
     const auto start = std::chrono::steady_clock::now();
     while (!need_exit()) {
+        const int64_t taken_at = steady_now_ms();
         const cv::Mat image = ctrler()->get_image();
         if (!check_in_battle(image)) {
-            return false;
+            return std::nullopt;
         }
         if (is_skill_ready(*location, image)) {
-            return true;
+            return taken_at;
         }
         if (action.timeout_ms >= 0 &&
             std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(action.timeout_ms)) {
             LogWarn << __FUNCTION__ << "| skill not ready in time" << action.name << VAR(action.timeout_ms);
-            return true;
+            return taken_at;
         }
         std::this_thread::yield();
     }
-    return false;
+    return std::nullopt;
 }
 
 std::optional<asst::Point> asst::BattleProcessTask::find_oper_location(const Action& action)

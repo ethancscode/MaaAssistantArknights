@@ -109,9 +109,7 @@ asst::FastBattleGame::~FastBattleGame()
 
 void asst::FastBattleGame::begin_chain(fast::ChainRange range)
 {
-    m_range = range;
-    m_triggered_at = now_ms();
-    m_reports.assign(range.end - range.begin, Report {});
+    m_times.begin(range);
     m_pause.forget();
     m_attempt.reset();
     m_until_looks = 0;
@@ -178,6 +176,7 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
         }
 
         Screen screen;
+        screen.taken_at = m_last_look_at;
         screen.image = m_task.ctrler()->get_image_cache();
         BattlefieldMatcher analyzer(screen.image);
         analyzer.set_object_of_interest({ .speed_button = true });
@@ -329,18 +328,18 @@ bool asst::FastBattleGame::send_through_pause(const std::vector<fast::TouchStep>
 {
     const bool sent = send(steps);
     m_pause.pressed_in_pairs(sent);
+    const int64_t now = now_ms();
+    m_ran_until = now;
     if (sent && m_task.m_use_game_clock) {
-        const int64_t now = now_ms();
         m_task.m_game_clock.resume(now - gap_ms);
         m_task.m_game_clock.pause(now);
     }
     return confirm_paused() && sent;
 }
 
-void asst::FastBattleGame::note_input(Report& report)
+void asst::FastBattleGame::note_input(size_t index)
 {
-    report.input_at = now_ms();
-    report.game_ms = m_task.elapsed_time();
+    m_times.input(index, now_ms(), m_task.elapsed_time());
 }
 
 // ———————————————— pause ————————————————
@@ -349,8 +348,11 @@ bool asst::FastBattleGame::confirm_paused()
 {
     const int64_t tapped_before = m_pause.last_tap_ms();
     const bool paused = m_pause.pause();
-    if (paused && m_pause.last_tap_ms() != tapped_before && m_task.m_use_game_clock) {
-        m_task.m_game_clock.pause(m_pause.last_tap_ms());
+    if (paused && m_pause.last_tap_ms() != tapped_before) {
+        m_ran_until = m_pause.last_tap_ms();
+        if (m_task.m_use_game_clock) {
+            m_task.m_game_clock.pause(m_ran_until);
+        }
     }
     return paused;
 }
@@ -384,15 +386,12 @@ bool asst::FastBattleGame::resume()
         }
         return false;
     }
+    const int64_t now = now_ms();
+    const bool tapped = m_pause.last_tap_ms() != tapped_before;
     if (m_task.m_use_game_clock) {
-        const bool tapped = m_pause.last_tap_ms() != tapped_before;
-        m_task.m_game_clock.resume(tapped ? m_pause.last_tap_ms() : now_ms());
+        m_task.m_game_clock.resume(tapped ? m_pause.last_tap_ms() : now);
     }
-    for (auto& report : m_reports) {
-        if (report.input_at >= 0 && report.resumed_at < 0) {
-            report.resumed_at = now_ms();
-        }
-    }
+    m_times.resumed(tapped ? std::make_optional(m_pause.last_tap_ms()) : std::nullopt, now);
     return true;
 }
 
@@ -498,6 +497,7 @@ bool asst::FastBattleGame::step(int frames)
         }
         frames -= now;
     }
+    note_trigger(m_ran_until);
     return true;
 }
 
@@ -529,6 +529,7 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
     LogInfo << __FUNCTION__ << VAR(matched) << VAR(score) << VAR(until.threshold) << VAR(m_until_looks)
             << VAR(selected);
     if (matched) {
+        note_trigger(screen->taken_at);
         m_until_looks = 0;
     }
     return matched;
@@ -640,25 +641,27 @@ bool asst::FastBattleGame::run_paused(size_t index)
     LogTraceFunction;
 
     const Action& action = m_task.get_combat_data().actions.at(index);
-    Report& report = m_reports.at(index - m_range.begin);
 
     m_attempt.reset();
     bool done = false;
     switch (action.type) {
     case ActionType::Deploy:
-        done = deploy(index, report);
+        done = deploy(index);
         break;
     case ActionType::UseSkill:
-        done = use_skill(index, report);
+        done = use_skill(index);
         break;
     case ActionType::Retreat:
-        done = retreat(index, report);
+        done = retreat(index);
         break;
     default:
         LogError << __FUNCTION__ << "| not a chain action" << index;
         break;
     }
-    if (!done) {
+    if (done) {
+        note_trigger(now_ms()); // of the action after it
+    }
+    else {
         // The runner resumes next, which clears whatever is left of the action. Then run_normal() checks again.
         LogWarn << __FUNCTION__ << "| the action was not seen to take effect" << index;
     }
@@ -670,7 +673,6 @@ bool asst::FastBattleGame::run_normal(size_t index)
     LogTraceFunction;
 
     const Action& action = m_task.get_combat_data().actions.at(index);
-    Report& report = m_reports.at(index - m_range.begin);
 
     bool done = false;
     switch (check_attempt(index)) {
@@ -682,11 +684,15 @@ bool asst::FastBattleGame::run_normal(size_t index)
         LogError << __FUNCTION__ << "| cannot tell whether it was done in the pause, skip it" << index;
         break;
     case Earlier::NotDone:
-        report = {};
-        done =
-            action.type != ActionType::Deploy || wait_normal([&] { return m_task.wait_deployable(action, cv::Mat()); });
-        if (done && in_battle() && !stop_requested()) {
-            note_input(report);
+        m_times.fell_back(index);
+        if (action.type == ActionType::Deploy &&
+            !wait_normal([&] { return m_task.wait_deployable(action, cv::Mat()); })) {
+            break;
+        }
+        // Stop also ends the wait.
+        if (in_battle() && !stop_requested()) {
+            note_trigger(now_ms());
+            note_input(index);
             done = m_task.perform_action(action, index);
         }
         break;
@@ -752,7 +758,7 @@ asst::fast::CardState asst::FastBattleGame::find_card_running(const Attempt& att
     return fast::CardState::Unknown;
 }
 
-bool asst::FastBattleGame::deploy(size_t index, Report& report)
+bool asst::FastBattleGame::deploy(size_t index)
 {
     const Action& action = m_task.get_combat_data().actions.at(index);
     const auto name = m_task.get_name_from_group(action.role, action.name);
@@ -780,7 +786,7 @@ bool asst::FastBattleGame::deploy(size_t index, Report& report)
 
     m_attempt = Attempt { .index = index, .location = location, .oper = oper, .cards_before = m_cards.size() };
     const bool sent = send_action(steps);
-    note_input(report);
+    note_input(index);
 
     const auto screen = wait_screen(
         [&](const Screen& s) {
@@ -816,16 +822,17 @@ bool asst::FastBattleGame::select_card()
 }
 
 // The game ignores taps on the field while paused, so it has to run for a moment. A selected card slows it.
-bool asst::FastBattleGame::select_operator(const Point& location, Report& report)
+bool asst::FastBattleGame::select_operator(const Point& location, size_t index)
 {
     if (!select_card() && !clear_selection()) {
         return false;
     }
-    report.slowed = m_selected_card.has_value();
-    m_task.note_game_slowed(report.slowed);
+    const bool slowed = m_selected_card.has_value();
+    m_times.slowed(index, slowed);
+    m_task.note_game_slowed(slowed);
 
     // With a card selected the camera looks from the side, as when dragging one.
-    const auto& tiles = report.slowed ? m_task.m_side_tile_info : m_task.m_normal_tile_info;
+    const auto& tiles = slowed ? m_task.m_side_tile_info : m_task.m_normal_tile_info;
     const auto tile = tiles.find(location);
     if (tile == tiles.cend()) {
         LogError << __FUNCTION__ << "| no tile" << location;
@@ -842,15 +849,11 @@ bool asst::FastBattleGame::select_operator(const Point& location, Report& report
     return sent;
 }
 
-bool asst::FastBattleGame::press_operator_button(
-    const Point& button,
-    size_t index,
-    const Point& location,
-    Report& report)
+bool asst::FastBattleGame::press_operator_button(const Point& button, size_t index, const Point& location)
 {
     m_attempt = Attempt { .index = index, .location = location };
     m_attempt->tapped = send_action(tap(button));
-    note_input(report);
+    note_input(index);
     const auto closed = wait_screen(
         [](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && !s.view.selected; },
         VerifyTimeoutMs);
@@ -862,11 +865,11 @@ bool asst::FastBattleGame::press_operator_button(
     return true;
 }
 
-bool asst::FastBattleGame::use_skill(size_t index, Report& report)
+bool asst::FastBattleGame::use_skill(size_t index)
 {
     const Action& action = m_task.get_combat_data().actions.at(index);
     const auto location = m_task.find_oper_location(action);
-    if (!location || !select_operator(*location, report)) {
+    if (!location || !select_operator(*location, index)) {
         return false;
     }
     const auto selected = wait_screen(
@@ -880,14 +883,14 @@ bool asst::FastBattleGame::use_skill(size_t index, Report& report)
         LogWarn << __FUNCTION__ << "| no ready skill button" << action.name;
         return false;
     }
-    return press_operator_button(m_task.m_skill_button_pos, index, *location, report);
+    return press_operator_button(m_task.m_skill_button_pos, index, *location);
 }
 
-bool asst::FastBattleGame::retreat(size_t index, Report& report)
+bool asst::FastBattleGame::retreat(size_t index)
 {
     const Action& action = m_task.get_combat_data().actions.at(index);
     const auto location = m_task.find_oper_location(action);
-    if (!location || !select_operator(*location, report)) {
+    if (!location || !select_operator(*location, index)) {
         return false;
     }
     const auto selected = wait_screen(
@@ -900,22 +903,33 @@ bool asst::FastBattleGame::retreat(size_t index, Report& report)
         LogWarn << __FUNCTION__ << "| no retreat button" << action.name;
         return false;
     }
-    if (!press_operator_button(m_task.m_retreat_button_pos, index, *location, report)) {
+    if (!press_operator_button(m_task.m_retreat_button_pos, index, *location)) {
         return false;
     }
     m_task.forget_oper_at(*location);
     return true;
 }
 
+int asst::FastBattleGame::since_start(int64_t at) const
+{
+    return at < 0 ? -1 : static_cast<int>(at - m_started_at);
+}
+
+json::object asst::FastBattleGame::start_time() const
+{
+    return json::object { { "started_ms", since_start(BattleProcessTask::steady_now_ms()) } };
+}
+
 json::object asst::FastBattleGame::timing(size_t index, fast::ActionOutcome outcome) const
 {
-    const Report& report = m_reports.at(index - m_range.begin);
-    const auto since_start = [&](int64_t at) {
-        return at < 0 ? -1 : static_cast<int>(at - m_started_at);
-    };
+    const fast::ActionTimes times = m_times.report(index, outcome);
     return json::object {
-        { "trigger_ms", since_start(m_triggered_at) },           { "input_ms", since_start(report.input_at) },
-        { "resumed_ms", since_start(report.resumed_at) },        { "game_ms", report.game_ms },
-        { "outcome", std::string(fast::outcome_name(outcome)) }, { "slowed", report.slowed },
+        { "trigger_ms", since_start(times.trigger_at) },
+        { "input_ms", since_start(times.input_at) },
+        { "game_ms", times.input_game_ms },
+        { "unpaused_ms", since_start(times.unpaused_at) },
+        { "resumed_ms", since_start(times.resumed_at) },
+        { "outcome", std::string(fast::outcome_name(outcome)) },
+        { "slowed", times.slowed },
     };
 }

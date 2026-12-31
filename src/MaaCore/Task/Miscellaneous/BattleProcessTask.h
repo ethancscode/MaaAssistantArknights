@@ -51,15 +51,21 @@ protected:
     bool to_group();
     bool do_action(const battle::copilot::Action& action, size_t index);
     // wait is what waits for the action's conditions. If it returns false, the action is not done.
-    bool do_action(const battle::copilot::Action& action, size_t index, const std::function<bool()>& wait);
+    // timing is added to the action's report.
+    bool do_action(
+        const battle::copilot::Action& action,
+        size_t index,
+        const std::function<bool()>& wait,
+        const json::object& timing = json::object());
     // The action itself, without its conditions and delays.
     bool perform_action(const battle::copilot::Action& action, size_t index);
 
     // For strategies with fast_input: runs every chain in one pause.
     void run_fast_actions(FastBattleGame& game);
     void run_fast_chain(FastBattleGame& game, fast::ChainRange range, const std::vector<fast::FastFields>& fields);
-    // Waits until the skill is ready or its timeout is over. False if the battle ended or Stop was pressed.
-    bool wait_skill_ready(const battle::copilot::Action& action);
+    // Waits until the skill is ready or its timeout is over. Returns when the screenshot that ended the wait was taken,
+    // or nullopt if the battle ended or Stop was pressed.
+    std::optional<int64_t> wait_skill_ready(const battle::copilot::Action& action);
     std::optional<Point> find_oper_location(const battle::copilot::Action& action);
 
     // 将作业步骤中的name转换为具体干员名

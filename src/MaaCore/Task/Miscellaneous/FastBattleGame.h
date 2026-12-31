@@ -11,6 +11,7 @@
 #include "Common/AsstTypes.h"
 #include "FastBattle/ActionCheck.h"
 #include "FastBattle/ChainRunner.h"
+#include "FastBattle/ChainTimes.h"
 #include "FastBattle/PauseControl.h"
 #include "FastBattle/ScreenCheck.h"
 #include "FastBattle/ScreenWait.h"
@@ -35,7 +36,10 @@ public:
     // Times in the reports count from here.
     void start_timing() { m_started_at = now_ms(); }
 
-    // Call before run_chain(). The chain's trigger is taken to be now.
+    // The next action could start from then on. For the first action of a chain, call it before begin_chain().
+    void note_trigger(int64_t at) { m_times.triggered(at); }
+
+    // Call before run_chain().
     void begin_chain(fast::ChainRange range);
 
     // Call after ordinary code, which can leave a card selected or, if Stop or a misread screenshot ends it, the game
@@ -56,21 +60,17 @@ public:
     virtual bool stop_requested() override;
     virtual bool lost_control() override;
 
+    // For the report of a chain's action, once the chain is over.
     json::object timing(size_t index, fast::ActionOutcome outcome) const;
+    // For the report of an ordinary action, which is sent when MAA turns to it, before it waits for anything.
+    json::object start_time() const;
 
 private:
     struct Screen
     {
         cv::Mat image;
         fast::PauseView view;
-    };
-
-    struct Report
-    {
-        int64_t input_at = -1;
-        int64_t resumed_at = -1;
-        int game_ms = -1;
-        bool slowed = false;
+        int64_t taken_at = 0;
     };
 
     // The last action done in the pause, for the case that its success was not seen.
@@ -117,12 +117,12 @@ private:
     // Updates the cards. False if it failed or one of them is unknown.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
-    bool select_operator(const Point& location, Report& report);
-    bool press_operator_button(const Point& button, size_t index, const Point& location, Report& report);
+    bool select_operator(const Point& location, size_t index);
+    bool press_operator_button(const Point& button, size_t index, const Point& location);
 
-    bool deploy(size_t index, Report& report);
-    bool use_skill(size_t index, Report& report);
-    bool retreat(size_t index, Report& report);
+    bool deploy(size_t index);
+    bool use_skill(size_t index);
+    bool retreat(size_t index);
 
     enum class Earlier
     {
@@ -141,13 +141,13 @@ private:
     // Sends a sequence that lets the game run for gap_ms and pauses it again.
     bool send_through_pause(const std::vector<fast::TouchStep>& steps, int gap_ms);
     std::vector<fast::TouchStep> tap(const Point& at) const;
-    void note_input(Report& report);
+    void note_input(size_t index);
+    int since_start(int64_t at) const;
 
     BattleProcessTask& m_task;
-    fast::ChainRange m_range;
     int64_t m_started_at = 0;
-    int64_t m_triggered_at = 0;
-    std::vector<Report> m_reports;
+    fast::ChainTimes m_times;
+    int64_t m_ran_until = 0; // the release of the last touch that paused the game
 
     fast::PauseControl m_pause;
     fast::Pos m_pause_button;
