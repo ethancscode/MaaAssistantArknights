@@ -39,7 +39,8 @@ public:
     // must mean it did not take effect, or run_normal() must cope with whatever part of it did.
     virtual bool run_paused(size_t index) = 0;
 
-    // Does the action the ordinary way, with the game running. The runner carries on whatever it returns.
+    // Does the action the ordinary way, with the game running. False if it was not done or that cannot be told. The
+    // runner carries on either way.
     virtual bool run_normal(size_t index) = 0;
 
     // False if the last look showed no battle. Then the runner calls nothing but resume().
@@ -56,7 +57,8 @@ public:
 enum class ActionOutcome
 {
     Chained,  // done in the pause
-    FellBack, // handed to run_normal()
+    FellBack, // done by run_normal(), as far as it can tell
+    NotDone,  // run_normal() did not do it, or cannot tell
     NotRun,   // Stop, the battle ended, or control was lost
 };
 

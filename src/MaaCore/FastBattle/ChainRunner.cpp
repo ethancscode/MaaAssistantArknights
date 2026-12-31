@@ -87,6 +87,8 @@ const char* outcome_name(ActionOutcome outcome)
         return "Chained";
     case ActionOutcome::FellBack:
         return "FellBack";
+    case ActionOutcome::NotDone:
+        return "NotDone";
     case ActionOutcome::NotRun:
         return "NotRun";
     }
@@ -115,8 +117,8 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
         return outcomes;
     }
     for (; index < range.end && battle_goes_on(game); ++index) {
-        game.run_normal(index);
-        outcomes[index - range.begin] = ActionOutcome::FellBack;
+        const bool done = game.run_normal(index);
+        outcomes[index - range.begin] = done ? ActionOutcome::FellBack : ActionOutcome::NotDone;
     }
     return outcomes;
 }

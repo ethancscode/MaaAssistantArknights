@@ -12,6 +12,7 @@ using Outcomes = std::vector<ActionOutcome>;
 
 static constexpr auto Chained = ActionOutcome::Chained;
 static constexpr auto FellBack = ActionOutcome::FellBack;
+static constexpr auto NotDone = ActionOutcome::NotDone;
 static constexpr auto NotRun = ActionOutcome::NotRun;
 
 // Occurrence `nth` of a call, counted from 1. Never matches while `call` is empty.
@@ -277,7 +278,7 @@ static int test_failed_normal_action_does_not_stop_the_rest()
 {
     FakeGame game;
     game.fails = { { "pause" }, { "normal 0" } };
-    CHECK(run(game, plain(2)) == Outcomes { FellBack, FellBack });
+    CHECK(run(game, plain(2)) == Outcomes { NotDone, FellBack });
     CHECK(saw(game, { "pause", "resume", "normal 0", "normal 1" }));
     return 0;
 }
@@ -622,6 +623,7 @@ static int test_outcome_names()
 {
     CHECK(std::string(outcome_name(Chained)) == "Chained");
     CHECK(std::string(outcome_name(FellBack)) == "FellBack");
+    CHECK(std::string(outcome_name(NotDone)) == "NotDone");
     CHECK(std::string(outcome_name(NotRun)) == "NotRun");
     return 0;
 }
