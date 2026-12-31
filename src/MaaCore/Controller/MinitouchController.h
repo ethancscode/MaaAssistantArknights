@@ -37,6 +37,8 @@ public:
 
     virtual bool inject_input_event(const InputEvent& event) override;
 
+    virtual bool run_touch_steps(const std::vector<fast::TouchStep>& steps) override;
+
     virtual ControlFeat::Feat support_features() const noexcept override;
 
     MinitouchController& operator=(const MinitouchController&) = delete;
@@ -133,6 +135,33 @@ protected:
         void clear() noexcept { m_wait_ms_count = 0; }
 
         void extra_sleep() { sleep(); }
+
+        // The commands for a touch sequence, and the total of its waits. The waits are not counted yet:
+        // a failed write restarts minitouch and replaces this object, so the caller passes the total to
+        // add_wait on whichever object is current after the write.
+        [[nodiscard]] std::pair<std::string, int> steps_cmd(const std::vector<fast::TouchStep>& steps)
+        {
+            const int counted_before = m_wait_ms_count;
+            std::string str;
+            for (const auto& step : steps) {
+                switch (step.type) {
+                case fast::TouchStep::Type::Down:
+                    str += down_cmd(step.pos.x, step.pos.y, 0);
+                    break;
+                case fast::TouchStep::Type::Up:
+                    str += up_cmd(0);
+                    break;
+                case fast::TouchStep::Type::Wait:
+                    str += wait_cmd(step.ms);
+                    break;
+                }
+            }
+            const int wait_ms = m_wait_ms_count - counted_before;
+            m_wait_ms_count = counted_before;
+            return { str, wait_ms };
+        }
+
+        void add_wait(int ms) noexcept { m_wait_ms_count += ms; }
 
     private:
         [[nodiscard]] std::string reset_cmd() const noexcept { return "r\n"; }

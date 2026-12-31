@@ -164,6 +164,16 @@ bool asst::ControlScaleProxy::inject_input_event(InputEvent event)
     return m_controller->inject_input_event(event);
 }
 
+bool asst::ControlScaleProxy::run_touch_steps(std::vector<fast::TouchStep> steps)
+{
+    for (auto& step : steps) {
+        step.pos.x = static_cast<int>(step.pos.x * m_control_scale);
+        step.pos.y = static_cast<int>(step.pos.y * m_control_scale);
+    }
+
+    return m_controller->run_touch_steps(steps);
+}
+
 std::pair<int, int> asst::ControlScaleProxy::get_scale_size() const noexcept
 {
     return m_scale_size;

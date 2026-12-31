@@ -100,6 +100,9 @@ public:
 
     bool inject_input_event(InputEvent& event);
 
+    // Positions are in the same coordinates as click.
+    bool run_touch_steps(const std::vector<asst::fast::TouchStep>& steps);
+
     bool press_esc();
     ControlFeat::Feat support_features();
 

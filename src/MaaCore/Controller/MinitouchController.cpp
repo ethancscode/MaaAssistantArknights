@@ -306,6 +306,28 @@ bool asst::MinitouchController::inject_input_event(const InputEvent& event)
     }
 }
 
+bool asst::MinitouchController::run_touch_steps(const std::vector<fast::TouchStep>& steps)
+{
+    if (steps.empty()) {
+        return true;
+    }
+    if (!m_minitoucher) {
+        Log.error("minitoucher is not initialized");
+        if (!call_and_hup_minitouch()) {
+            return false;
+        }
+    }
+
+    // A single write leaves the timing to the device, with no delay between separate writes in the gaps.
+    const auto [cmd, wait_ms] = m_minitoucher->steps_cmd(steps);
+    if (!input_to_minitouch(cmd)) {
+        return false;
+    }
+    m_minitoucher->add_wait(wait_ms);
+    m_minitoucher->extra_sleep();
+    return true;
+}
+
 asst::ControlFeat::Feat asst::MinitouchController::support_features() const noexcept
 {
     auto feat = ControlFeat::PRECISE_SWIPE;

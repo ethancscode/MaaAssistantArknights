@@ -306,6 +306,15 @@ bool MumuController::inject_input_event(const InputEvent& event)
     }
 }
 
+bool MumuController::run_touch_steps(const std::vector<fast::TouchStep>& steps)
+{
+    if (!try_enable_mumu_input()) {
+        return MinitouchController::run_touch_steps(steps);
+    }
+    // MuMu input takes effect call by call; the inherited override would write to minitouch instead.
+    return ControllerAPI::run_touch_steps(steps);
+}
+
 bool MumuController::input(const std::string& text)
 {
     if (!try_enable_mumu_input()) {

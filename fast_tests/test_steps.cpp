@@ -1,0 +1,130 @@
+#include <vector>
+
+#include "../src/MaaCore/FastBattle/TouchSteps.h"
+#include "check.h"
+
+using namespace asst::fast;
+
+static constexpr Pos Pause { 1200, 50 };
+static constexpr Pos Target { 300, 650 };
+
+struct Release
+{
+    int at = 0; // ms from the start of the sequence
+    int held = 0;
+    Pos pos {};
+};
+
+// Plays the steps back. Empty if a finger is lifted or left down wrongly, or a wait is negative.
+static std::vector<Release> releases(const std::vector<TouchStep>& steps)
+{
+    std::vector<Release> result;
+    int now = 0;
+    int pressed_at = 0;
+    bool down = false;
+    Pos pos {};
+    for (const auto& step : steps) {
+        switch (step.type) {
+        case TouchStep::Type::Down:
+            if (down) {
+                return {};
+            }
+            down = true;
+            pressed_at = now;
+            pos = step.pos;
+            break;
+        case TouchStep::Type::Up:
+            if (!down) {
+                return {};
+            }
+            down = false;
+            result.push_back({ now, now - pressed_at, pos });
+            break;
+        case TouchStep::Type::Wait:
+            if (step.ms < 0) {
+                return {};
+            }
+            now += step.ms;
+            break;
+        }
+    }
+    return down ? std::vector<Release> {} : result;
+}
+
+static bool is_at(const Release& release, Pos pos)
+{
+    return release.pos.x == pos.x && release.pos.y == pos.y;
+}
+
+static int test_tap()
+{
+    const auto taps = releases(tap(Target, 30));
+    CHECK(taps.size() == 1);
+    CHECK(taps[0].held == 30);
+    CHECK(is_at(taps[0], Target));
+    return 0;
+}
+
+static int test_frame_step()
+{
+    auto taps = releases(frame_step(Pause, 50, 20));
+    CHECK(taps.size() == 2);
+    CHECK(is_at(taps[0], Pause) && is_at(taps[1], Pause));
+    CHECK(taps[0].held == 20 && taps[1].held == 20);
+    CHECK(taps[1].at - taps[0].at == 50);
+
+    // A hold longer than half the gap is cut to half.
+    taps = releases(frame_step(Pause, 50, 40));
+    CHECK(taps.size() == 2);
+    CHECK(taps[0].held == 25 && taps[1].held == 25);
+    CHECK(taps[1].at - taps[0].at == 50);
+    return 0;
+}
+
+static int test_select_step()
+{
+    // The hotbar timing measured on the live game: hold 30, 20 between taps.
+    auto taps = releases(select_step(Pause, Target, 100, 30));
+    CHECK(taps.size() == 3);
+    CHECK(is_at(taps[0], Pause) && is_at(taps[1], Target) && is_at(taps[2], Pause));
+    CHECK(taps[0].held == 30 && taps[1].held == 30 && taps[2].held == 30);
+    CHECK(taps[1].at - taps[0].at == 50);
+    CHECK(taps[2].at - taps[1].at == 50);
+
+    // A hold longer than a third of the gap is cut; the odd millisecond goes to either side.
+    taps = releases(select_step(Pause, Target, 50, 30));
+    CHECK(taps.size() == 3);
+    CHECK(taps[0].held == 16 && taps[1].held == 16 && taps[2].held == 16);
+    CHECK(taps[2].at - taps[0].at == 50);
+    const int before = taps[1].at - taps[0].at - taps[1].held;
+    const int after = taps[2].at - taps[1].at - taps[2].held;
+    CHECK(before + after == 18);
+    CHECK(before - after >= -1 && before - after <= 1);
+    return 0;
+}
+
+static int test_gap_for_frames()
+{
+    CHECK(gap_for_frames(2, 2.0, 34) == 34);
+    CHECK(gap_for_frames(2, 1.0, 34) == 68);
+    CHECK(gap_for_frames(1, 0.2, 34) == 170);
+    // Exact results are not pushed up by floating-point error.
+    for (int frames = 1; frames <= 1000; ++frames) {
+        CHECK(gap_for_frames(frames, 0.2, 34) == frames * 170);
+    }
+    // Anything else rounds up.
+    CHECK(gap_for_frames(1, 2.0, 33) == 17);
+    CHECK(gap_for_frames(3, 2.0, 33) == 50);
+    CHECK(gap_for_frames(0, 1.0, 34) == 0);
+    CHECK(gap_for_frames(-2, 1.0, 34) == 0);
+    return 0;
+}
+
+int main()
+{
+    for (auto test : { test_tap, test_frame_step, test_select_step, test_gap_for_frames }) {
+        if (int r = test()) {
+            return r;
+        }
+    }
+}

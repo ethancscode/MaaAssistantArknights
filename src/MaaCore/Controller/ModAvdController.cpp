@@ -242,6 +242,15 @@ bool ModAvdController::inject_input_event(const InputEvent& event)
     }
 }
 
+bool ModAvdController::run_touch_steps(const std::vector<fast::TouchStep>& steps)
+{
+    if (!m_modavd_input_ready) {
+        return MaatouchController::run_touch_steps(steps);
+    }
+    // ModAVD input takes effect call by call; the inherited override would write to minitouch instead.
+    return ControllerAPI::run_touch_steps(steps);
+}
+
 bool ModAvdController::input(const std::string& text)
 {
     // 库没把文字发出去（没有编辑框可交而文字又不是 ASCII，或库太旧）时什么都没打，改用 adb

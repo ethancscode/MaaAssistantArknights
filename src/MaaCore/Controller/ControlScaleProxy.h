@@ -50,6 +50,8 @@ public:
 
     bool inject_input_event(InputEvent event);
 
+    bool run_touch_steps(std::vector<fast::TouchStep> steps);
+
     std::pair<int, int> get_scale_size() const noexcept;
 
 private:

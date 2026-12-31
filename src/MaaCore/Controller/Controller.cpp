@@ -243,6 +243,12 @@ bool asst::Controller::inject_input_event(InputEvent& event)
     return m_scale_proxy->inject_input_event(event);
 }
 
+bool asst::Controller::run_touch_steps(const std::vector<asst::fast::TouchStep>& steps)
+{
+    CHECK_EXIST(m_scale_proxy, false);
+    return m_scale_proxy->run_touch_steps(steps);
+}
+
 bool asst::Controller::press_esc()
 {
     LogTraceFunction;

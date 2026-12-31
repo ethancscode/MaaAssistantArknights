@@ -37,6 +37,8 @@ public:
 
     virtual bool inject_input_event(const InputEvent& event) override;
 
+    virtual bool run_touch_steps(const std::vector<fast::TouchStep>& steps) override;
+
     virtual bool input(const std::string& text) override;
 
     virtual bool press_esc() override;
