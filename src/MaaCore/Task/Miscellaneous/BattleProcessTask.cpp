@@ -615,6 +615,19 @@ void asst::BattleProcessTask::run_fast_actions()
         fields.emplace_back(action.fast);
     }
 
+    // Stop can also leave the game paused outside a chain: the ordinary code then no longer unpauses it.
+    struct RunningGuard
+    {
+        BattleProcessTask& task;
+
+        ~RunningGuard()
+        {
+            if (task.m_game_clock.paused()) {
+                FastBattleGame::ensure_running(task);
+            }
+        }
+    } guard { *this };
+
     const int64_t started_at = steady_now_ms();
     for (const auto& range : fast::group_chains(views)) {
         if (need_exit() || !m_in_battle) {

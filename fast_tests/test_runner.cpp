@@ -277,22 +277,38 @@ static int test_failed_normal_action_does_not_stop_the_rest()
 }
 
 // A game that may still be paused gets no normal actions.
+// Nothing may run on a game that may still be paused, so it tries until it is seen running.
 static int test_resume_fails()
 {
     FakeGame fallback;
-    fallback.fails = { { "can_run 1" }, { "resume" } };
-    CHECK(run(fallback, plain(3)) == Outcomes { Chained, NotRun, NotRun });
-    CHECK(saw(fallback, { "pause", "can_run 0", "paused 0", "can_run 1", "resume" }));
-
-    FakeGame no_pause;
-    no_pause.fails = { { "pause" }, { "resume" } };
-    CHECK(run(no_pause, plain(2)) == Outcomes { NotRun, NotRun });
-    CHECK(saw(no_pause, { "pause", "resume" }));
+    fallback.fails = { { "can_run 1" }, { "resume", 1 }, { "resume", 2 } };
+    CHECK(run(fallback, plain(3)) == Outcomes { Chained, FellBack, FellBack });
+    CHECK(
+        saw(fallback,
+            { "pause", "can_run 0", "paused 0", "can_run 1", "resume", "resume", "resume", "normal 1", "normal 2" }));
 
     FakeGame at_end;
     at_end.fails = { { "resume" } };
-    CHECK(run(at_end, plain(2)) == Outcomes { Chained, Chained });
-    CHECK(saw(at_end, { "pause", "can_run 0", "paused 0", "can_run 1", "paused 1", "resume" }));
+    CHECK(run(at_end, plain(1)) == Outcomes { Chained });
+    CHECK(saw(at_end, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
+    CHECK(!at_end.paused);
+    return 0;
+}
+
+static int test_resume_gives_up()
+{
+    // Stop comes while it is trying: one more try, which must not be cut short by a Stop from before it.
+    FakeGame stop;
+    stop.fails = { { "resume", 1 }, { "resume", 2 }, { "resume", 3 }, { "resume", 4 } };
+    stop.stop_on = { "resume", 2 };
+    CHECK(run(stop, plain(1)) == Outcomes { Chained });
+    CHECK(saw(stop, { "pause", "can_run 0", "paused 0", "resume", "resume", "resume" }));
+
+    FakeGame end;
+    end.fails = stop.fails;
+    end.end_on = { "resume", 2 };
+    CHECK(run(end, plain(1)) == Outcomes { Chained });
+    CHECK(saw(end, { "pause", "can_run 0", "paused 0", "resume", "resume" }));
     return 0;
 }
 
@@ -528,6 +544,7 @@ int main()
                        test_pause_fails,
                        test_failed_normal_action_does_not_stop_the_rest,
                        test_resume_fails,
+                       test_resume_gives_up,
                        test_stop_before_start,
                        test_stop_mid_chain,
                        test_stop_while_stepping,

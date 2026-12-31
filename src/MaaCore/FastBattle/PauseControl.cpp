@@ -21,11 +21,19 @@ bool PauseControl::resume()
 
 void PauseControl::pressed_in_pairs(bool sent)
 {
+    if (!sent) {
+        pressed_elsewhere();
+        return;
+    }
     m_touched = true;
     m_touched_at = m_screen.now_ms();
-    if (!sent) {
-        m_expected = PauseIcon::Hidden;
-    }
+}
+
+void PauseControl::pressed_elsewhere()
+{
+    m_expected = PauseIcon::Hidden;
+    m_touched = true;
+    m_touched_at = m_screen.now_ms();
 }
 
 bool PauseControl::reach(PauseIcon target)

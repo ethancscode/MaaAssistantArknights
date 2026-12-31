@@ -244,6 +244,25 @@ static int test_after_a_step()
     return 0;
 }
 
+// Stop comes right after other code paused the game: the lagging screen still shows it running.
+static int test_pressed_by_other_code()
+{
+    FakeScreen screen;
+    screen.lag = 200;
+    PauseControl control(screen, Retry, Limit);
+    CHECK(control.pause() && control.resume());
+    screen.tap_pause();
+    control.pressed_elsewhere();
+    CHECK(control.resume());
+    CHECK(!screen.paused && screen.taps == 4);
+
+    // Without a screenshot it does not claim to know, and does not press.
+    screen.blind = true;
+    control.pressed_elsewhere();
+    CHECK(!control.resume() && screen.taps == 4);
+    return 0;
+}
+
 int main()
 {
     for (auto test : { test_pause_and_resume,
@@ -257,7 +276,8 @@ int main()
                        test_a_few_missing_screenshots,
                        test_hidden_icon,
                        test_battle_end,
-                       test_after_a_step }) {
+                       test_after_a_step,
+                       test_pressed_by_other_code }) {
         if (int r = test()) {
             return r;
         }

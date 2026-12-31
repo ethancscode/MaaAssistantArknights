@@ -53,6 +53,20 @@ static std::vector<asst::fast::Pos> card_positions(const std::vector<DeploymentO
     return positions;
 }
 
+// name is what the card was recognised as, or empty.
+static asst::fast::CardKind card_kind(const DeploymentOper& card, const std::string& name, const DeploymentOper& wanted)
+{
+    // The wanted card could be deployed just before, so it is not on cooldown. Cards that are, such as that of an
+    // operator who just retreated, are dark and easily taken for another.
+    if (card.role != wanted.role || card.cooling) {
+        return asst::fast::CardKind::Other;
+    }
+    if (name.empty()) {
+        return asst::fast::CardKind::Unrecognised;
+    }
+    return name == wanted.name ? asst::fast::CardKind::Wanted : asst::fast::CardKind::Other;
+}
+
 asst::FastBattleGame::FastBattleGame(BattleProcessTask& task, fast::ChainRange range, int64_t started_at) :
     m_task(task),
     m_range(range),
@@ -86,8 +100,7 @@ std::optional<asst::FastBattleGame::Screen> asst::FastBattleGame::take_screen()
         m_last_look_at = now_ms();
 
         // Not get_image(): after Stop that returns the old picture.
-        m_blind = !ctrler->screencap();
-        if (m_blind) {
+        if (!(stop_requested() ? ctrler->screencap_after_stop() : ctrler->screencap())) {
             return std::nullopt;
         }
 
@@ -284,10 +297,12 @@ void asst::FastBattleGame::leave_running() noexcept
         return;
     }
     try {
+        // Ordinary code may have paused the game, and the screen may not show it yet.
+        m_pause.pressed_elsewhere();
         // The battle may have been taken for over by mistake, so look again. This presses nothing.
         take_screen();
-        if (in_battle() && !resume()) {
-            LogError << __FUNCTION__ << "| the game may still be paused";
+        if (in_battle() && !fast::resume_surely(*this)) {
+            LogError << __FUNCTION__ << "| gave up, the game may still be paused";
         }
     }
     catch (const std::exception& e) {
@@ -295,6 +310,18 @@ void asst::FastBattleGame::leave_running() noexcept
     }
     catch (...) {
         LogError << __FUNCTION__ << "| the game may still be paused";
+    }
+}
+
+void asst::FastBattleGame::ensure_running(BattleProcessTask& task) noexcept
+{
+    try {
+        FastBattleGame game(task, {}, BattleProcessTask::steady_now_ms());
+        game.m_may_be_paused = true;
+        game.leave_running();
+    }
+    catch (const std::exception& e) {
+        LogError << __FUNCTION__ << "| the game may still be paused:" << e.what();
     }
 }
 
@@ -313,18 +340,18 @@ bool asst::FastBattleGame::clear_selection()
             Config.get_options().fast_battle.resume_retry_ms);
     };
 
+    m_clean.release();
     for (int taps = 0;; ++taps) {
         const auto screen = wait_screen(visible, VerifyTimeoutMs);
         if (!screen) {
-            if (m_blind && m_resuming) {
-                clear_selection_unseen();
-            }
             return false;
         }
         const auto picture = to_picture(screen->image);
         if (!screen->wheel && !screen->selected) {
             m_selected_card.reset();
-            m_operator_selected = false;
+            if (m_attempt && m_attempt->panel == fast::PanelEnd::NotSeen) {
+                m_attempt->panel = fast::PanelEnd::ClosedItself;
+            }
             m_task.m_in_bullet_time = false;
             m_task.note_game_slowed(false);
             m_clean = screen->image;
@@ -334,43 +361,42 @@ bool asst::FastBattleGame::clear_selection()
             return false;
         }
 
-        if (screen->wheel) {
-            if (const auto cancel = fast::find_cancel_button(picture)) {
-                LogInfo << __FUNCTION__ << "| cancel the deployment";
-                tap_and_wait(fast::tap(*cancel, Config.get_options().fast_battle.hold_ms), *screen);
-            }
-            continue;
-        }
-
+        fast::Selection seen { .wheel = screen->wheel, .selected = screen->selected };
         std::optional<fast::Pos> card;
-        if (!fast::shows_retreat_button(picture, to_pos(m_task.m_retreat_button_pos))) {
-            card = fast::raised_card(m_cards, card_positions(find_cards(screen->image)));
+        if (screen->selected) {
+            seen.retreat_button = fast::shows_retreat_button(picture, to_pos(m_task.m_retreat_button_pos));
+            if (const auto cards = find_cards(screen->image)) {
+                card = fast::raised_card(m_cards, card_positions(*cards));
+            }
             if (!card) {
                 card = m_selected_card;
             }
+            seen.card = card.has_value();
         }
-        if (card) {
-            LogInfo << __FUNCTION__ << "| deselect the card";
-            tap_and_wait(fast::tap(*card, Config.get_options().fast_battle.hold_ms), *screen);
-        }
-        else {
-            LogInfo << __FUNCTION__ << "| deselect the operator";
-            tap_and_wait(tap(center_of(Task.get("BattleCancelSelection")->specific_rect)), *screen);
-        }
-    }
-}
 
-// Without screenshots, as with adb after Stop, undo only what this chain is known to have selected.
-void asst::FastBattleGame::clear_selection_unseen()
-{
-    if (m_operator_selected) {
-        send(tap(center_of(Task.get("BattleCancelSelection")->specific_rect)));
+        const int hold_ms = Config.get_options().fast_battle.hold_ms;
+        switch (fast::what_to_undo(seen)) {
+        case fast::Undo::Nothing:
+            break;
+        case fast::Undo::CancelDeployment:
+            if (const auto cancel = fast::find_cancel_button(picture)) {
+                LogInfo << __FUNCTION__ << "| cancel the deployment";
+                tap_and_wait(fast::tap(*cancel, hold_ms), *screen);
+            }
+            break;
+        case fast::Undo::DeselectCard:
+            LogInfo << __FUNCTION__ << "| deselect the card";
+            tap_and_wait(fast::tap(*card, hold_ms), *screen);
+            break;
+        case fast::Undo::DeselectOperator:
+            LogInfo << __FUNCTION__ << "| deselect the operator";
+            if (m_attempt) {
+                m_attempt->panel = fast::PanelEnd::StillOpen;
+            }
+            tap_and_wait(tap(center_of(Task.get("BattleCancelSelection")->specific_rect)), *screen);
+            break;
+        }
     }
-    else if (m_selected_card) {
-        send(fast::tap(*m_selected_card, Config.get_options().fast_battle.hold_ms));
-    }
-    m_operator_selected = false;
-    m_selected_card.reset();
 }
 
 // ———————————————— steps ————————————————
@@ -411,19 +437,44 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec&)
 
 // ———————————————— actions ————————————————
 
-std::vector<DeploymentOper> asst::FastBattleGame::find_cards(const cv::Mat& image)
+std::optional<std::vector<DeploymentOper>> asst::FastBattleGame::find_cards(const cv::Mat& image)
 {
+    if (image.empty()) {
+        return std::nullopt;
+    }
     BattlefieldMatcher analyzer(image);
     analyzer.set_object_of_interest({ .deployment = true });
     auto result = analyzer.analyze();
-    return result ? std::move(result->deployment) : std::vector<DeploymentOper> {};
+    if (!result) {
+        return std::nullopt;
+    }
+    return std::move(result->deployment);
+}
+
+asst::fast::CardState asst::FastBattleGame::card_state(const cv::Mat& image, const Attempt& attempt) const
+{
+    const auto opers = find_cards(image);
+    if (!opers) {
+        return fast::CardState::Unknown;
+    }
+    std::vector<fast::CardKind> cards;
+    for (const auto& oper : *opers) {
+        cards.emplace_back(
+            card_kind(oper, BattleProcessTask::name_card(oper, m_task.m_cur_deployment_opers), *attempt.oper));
+    }
+    return fast::card_state(cards, attempt.cards_before);
 }
 
 bool asst::FastBattleGame::read_hotbar(const cv::Mat& image)
 {
-    auto opers = find_cards(image);
-    m_cards = card_positions(opers);
     m_usable_card.reset();
+    auto found = find_cards(image);
+    if (!found) {
+        LogWarn << __FUNCTION__ << "| no hotbar";
+        return false;
+    }
+    auto& opers = *found;
+    m_cards = card_positions(opers);
     for (const auto& oper : opers) {
         if (!oper.cooling) {
             m_usable_card = to_pos(center_of(oper.rect));
@@ -492,25 +543,25 @@ bool asst::FastBattleGame::run_paused(size_t index)
     const Action& action = m_task.get_combat_data().actions.at(index);
     Report& report = m_reports.at(index - m_range.begin);
 
+    m_attempt.reset();
     bool done = false;
     switch (action.type) {
     case ActionType::Deploy:
-        done = deploy(action, report);
+        done = deploy(index, report);
         break;
     case ActionType::UseSkill:
-        done = use_skill(action, report);
+        done = use_skill(index, report);
         break;
     case ActionType::Retreat:
-        done = retreat(action, report);
+        done = retreat(index, report);
         break;
     default:
         LogError << __FUNCTION__ << "| not a chain action" << index;
         break;
     }
     if (!done) {
-        // The runner resumes next, which clears whatever is left of the action.
-        LogWarn << __FUNCTION__ << "| the action did not take effect" << index;
-        report = {};
+        // The runner resumes next, which clears whatever is left of the action. Then run_normal() checks again.
+        LogWarn << __FUNCTION__ << "| the action was not seen to take effect" << index;
     }
     return done;
 }
@@ -524,18 +575,86 @@ bool asst::FastBattleGame::run_normal(size_t index)
 
     // An exception in here can leave the game paused as well.
     m_may_be_paused = true;
-    bool done = action.type != ActionType::Deploy || m_task.wait_deployable(action, cv::Mat());
-    if (done && in_battle() && !stop_requested()) {
-        note_input(report);
-        done = m_task.perform_action(action, index);
+    bool done = false;
+    switch (check_attempt(index)) {
+    case Earlier::Done:
+        LogInfo << __FUNCTION__ << "| already done in the pause" << index;
+        done = true;
+        break;
+    case Earlier::CannotTell:
+        LogError << __FUNCTION__ << "| cannot tell whether it was done in the pause, skip it" << index;
+        break;
+    case Earlier::NotDone:
+        report = {};
+        done = action.type != ActionType::Deploy || m_task.wait_deployable(action, cv::Mat());
+        if (done && in_battle() && !stop_requested()) {
+            note_input(report);
+            done = m_task.perform_action(action, index);
+        }
+        break;
     }
     // It cannot unpause after Stop, so then the guard has to look.
     m_may_be_paused = stop_requested();
     return done;
 }
 
-bool asst::FastBattleGame::deploy(const Action& action, Report& report)
+asst::FastBattleGame::Earlier asst::FastBattleGame::check_attempt(size_t index)
 {
+    if (!m_attempt || m_attempt->index != index) {
+        return Earlier::NotDone;
+    }
+    const Attempt attempt = *std::exchange(m_attempt, std::nullopt);
+
+    if (!attempt.oper) {
+        if (!fast::button_worked(attempt.tapped, attempt.panel)) {
+            return Earlier::NotDone;
+        }
+        if (m_task.get_combat_data().actions.at(index).type == ActionType::Retreat) {
+            m_task.forget_oper_at(attempt.location);
+        }
+        return Earlier::Done;
+    }
+
+    // resume() left the screen from just before the game went on.
+    auto state = card_state(m_clean, attempt);
+    if (state == fast::CardState::Unknown) {
+        state = find_card_running(attempt);
+    }
+    switch (state) {
+    case fast::CardState::There:
+        return Earlier::NotDone;
+    case fast::CardState::Gone:
+        m_task.record_deployment(attempt.oper->role, attempt.oper->name, attempt.location);
+        return Earlier::Done;
+    case fast::CardState::Unknown:
+        break;
+    }
+    return Earlier::CannotTell;
+}
+
+// The ordinary reading opens unknown cards to learn their names, which only works while the game runs.
+asst::fast::CardState asst::FastBattleGame::find_card_running(const Attempt& attempt)
+{
+    const int64_t start = now_ms();
+    while (!stop_requested() && now_ms() - start < VerifyTimeoutMs) {
+        if (!m_task.update_deployment()) {
+            break;
+        }
+        std::vector<fast::CardKind> cards;
+        for (const auto& oper : m_task.m_cur_deployment_opers) {
+            cards.emplace_back(card_kind(oper, oper.name, *attempt.oper));
+        }
+        const auto state = fast::card_state(cards, attempt.cards_before);
+        if (state != fast::CardState::Unknown) {
+            return state;
+        }
+    }
+    return fast::CardState::Unknown;
+}
+
+bool asst::FastBattleGame::deploy(size_t index, Report& report)
+{
+    const Action& action = m_task.get_combat_data().actions.at(index);
     const auto name = m_task.get_name_from_group(action.role, action.name);
     const auto iter = find_card(name);
     const Point location = action.location.value_or(Point {});
@@ -559,22 +678,20 @@ bool asst::FastBattleGame::deploy(const Action& action, Report& report)
         steps.insert(steps.end(), turn.begin(), turn.end());
     }
 
-    m_selected_card = to_pos(card);
+    m_attempt = Attempt { .index = index, .location = location, .oper = oper, .cards_before = m_cards.size() };
     const bool sent = send(steps);
     note_input(report);
 
-    // Not by the number of cards: a deployed summoner adds the card of its summons.
     const auto screen = wait_screen(
         [&](const Screen& s) {
             return s.icon == fast::PauseIcon::Paused && !s.selected &&
-                   !BattleProcessTask::has_card_of(find_cards(s.image), oper);
+                   card_state(s.image, *m_attempt) == fast::CardState::Gone;
         },
         VerifyTimeoutMs);
     if (!screen) {
         LogWarn << __FUNCTION__ << "| not placed" << oper.name << VAR(sent);
         return false;
     }
-    m_selected_card.reset();
     m_task.record_deployment(oper.role, oper.name, location);
     return true;
 }
@@ -615,7 +732,6 @@ bool asst::FastBattleGame::select_operator(const Point& location, Report& report
     }
 
     const auto& options = Config.get_options().fast_battle;
-    m_operator_selected = true;
     const auto steps =
         fast::select_step(m_pause_button, to_pos(tile->second.pos), options.select_gap_ms, options.hold_ms);
     // Selecting the operator deselects the card. If it did not, the card is still raised and can be seen.
@@ -623,9 +739,14 @@ bool asst::FastBattleGame::select_operator(const Point& location, Report& report
     return send_through_pause(steps, options.select_gap_ms);
 }
 
-bool asst::FastBattleGame::press_operator_button(const Point& button, Report& report)
+bool asst::FastBattleGame::press_operator_button(
+    const Point& button,
+    size_t index,
+    const Point& location,
+    Report& report)
 {
-    send(tap(button));
+    m_attempt = Attempt { .index = index, .location = location };
+    m_attempt->tapped = send(tap(button));
     note_input(report);
     const auto closed =
         wait_screen([](const Screen& s) { return s.icon == fast::PauseIcon::Paused && !s.selected; }, VerifyTimeoutMs);
@@ -633,14 +754,13 @@ bool asst::FastBattleGame::press_operator_button(const Point& button, Report& re
         LogWarn << __FUNCTION__ << "| the operator's panel is still open";
         return false;
     }
-    m_operator_selected = false;
-    m_selected_card.reset();
     m_task.note_game_slowed(false);
     return true;
 }
 
-bool asst::FastBattleGame::use_skill(const Action& action, Report& report)
+bool asst::FastBattleGame::use_skill(size_t index, Report& report)
 {
+    const Action& action = m_task.get_combat_data().actions.at(index);
     const auto location = m_task.find_oper_location(action);
     if (!location || !select_operator(*location, report)) {
         return false;
@@ -656,11 +776,12 @@ bool asst::FastBattleGame::use_skill(const Action& action, Report& report)
         LogWarn << __FUNCTION__ << "| no ready skill button" << action.name;
         return false;
     }
-    return press_operator_button(m_task.m_skill_button_pos, report);
+    return press_operator_button(m_task.m_skill_button_pos, index, *location, report);
 }
 
-bool asst::FastBattleGame::retreat(const Action& action, Report& report)
+bool asst::FastBattleGame::retreat(size_t index, Report& report)
 {
+    const Action& action = m_task.get_combat_data().actions.at(index);
     const auto location = m_task.find_oper_location(action);
     if (!location || !select_operator(*location, report)) {
         return false;
@@ -675,7 +796,7 @@ bool asst::FastBattleGame::retreat(const Action& action, Report& report)
         LogWarn << __FUNCTION__ << "| no retreat button" << action.name;
         return false;
     }
-    if (!press_operator_button(m_task.m_retreat_button_pos, report)) {
+    if (!press_operator_button(m_task.m_retreat_button_pos, index, *location, report)) {
         return false;
     }
     m_task.forget_oper_at(*location);

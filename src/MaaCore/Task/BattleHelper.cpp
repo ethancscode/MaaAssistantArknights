@@ -56,6 +56,7 @@ void asst::BattleHelper::clear()
     m_total_kills = 0;
     m_stopwatch_enabled = false;
     m_game_slowed = false;
+    m_game_clock = {};
     m_cur_deployment_opers.clear();
     m_battlefield_opers.clear();
     m_used_tiles.clear();
@@ -133,12 +134,17 @@ std::optional<asst::BestMatcher::Result>
     return std::nullopt;
 }
 
-bool asst::BattleHelper::has_card_of(const std::vector<DeploymentOper>& opers, const DeploymentOper& wanted)
+std::string asst::BattleHelper::name_card(const DeploymentOper& card, const std::vector<DeploymentOper>& known)
 {
-    const std::vector avatar { std::make_pair(wanted.name, wanted.avatar) };
-    return std::ranges::any_of(opers, [&](const DeploymentOper& oper) {
-        return oper.role == wanted.role && analyze_oper_with_cache(oper, avatar).has_value();
-    });
+    const auto& cached = AvatarCache.get_avatars(card.role);
+    std::vector<std::pair<std::string, cv::Mat>> avatars(cached.begin(), cached.end());
+    for (const auto& oper : known) {
+        if (oper.role == card.role && !oper.name.empty()) {
+            avatars.emplace_back(oper.name, oper.avatar);
+        }
+    }
+    const auto best = analyze_oper_with_cache(card, avatars);
+    return best ? best->templ_info.name : std::string();
 }
 
 bool asst::BattleHelper::update_deployment_(
@@ -1293,7 +1299,7 @@ void asst::BattleHelper::note_game_paused(bool paused)
     if (paused) {
         m_game_clock.pause(steady_now_ms());
     }
-    else {
+    else if (!m_inst_helper.need_exit()) { // after Stop, ProcessTask no longer presses the button
         m_game_clock.resume(steady_now_ms());
     }
 }

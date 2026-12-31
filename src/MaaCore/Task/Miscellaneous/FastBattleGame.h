@@ -9,6 +9,7 @@
 
 #include "Common/AsstBattleDef.h"
 #include "Common/AsstTypes.h"
+#include "FastBattle/ActionCheck.h"
 #include "FastBattle/ChainRunner.h"
 #include "FastBattle/PauseControl.h"
 #include "FastBattle/ScreenCheck.h"
@@ -37,8 +38,12 @@ public:
     virtual bool in_battle() override;
     virtual bool stop_requested() override;
 
-    // Resumes the game if this chain may have left it paused and the battle is still on. Never throws.
+    // Resumes the game if this chain may have left it paused and the battle is still on. Returns once it is seen
+    // running, the battle is over or Stop is pressed. Never throws.
     void leave_running() noexcept;
+
+    // Resumes the game if it is paused and a battle is on, whoever paused it. Never throws.
+    static void ensure_running(BattleProcessTask& task) noexcept;
 
     json::object timing(size_t index, fast::ActionOutcome outcome) const;
 
@@ -59,6 +64,17 @@ private:
         bool slowed = false;
     };
 
+    // The last action done in the pause, for the case that its success was not seen.
+    struct Attempt
+    {
+        size_t index = 0;
+        Point location;
+        std::optional<battle::DeploymentOper> oper; // Deploy: the card
+        size_t cards_before = 0;
+        bool tapped = false;                        // Skill and Retreat: the button
+        fast::PanelEnd panel = fast::PanelEnd::NotSeen;
+    };
+
     // IPauseScreen
     virtual std::optional<fast::PauseIcon> look() override;
     virtual bool tap_pause() override;
@@ -69,21 +85,34 @@ private:
     std::optional<Screen> wait_screen(const std::function<bool(const Screen&)>& wanted, int timeout_ms);
 
     bool confirm_paused();
-    // Closes the direction wheel and deselects cards and operators. On success m_clean holds the screen.
+    // Closes the direction wheel and deselects cards and operators. m_clean then holds the screen, or is empty if
+    // it failed.
     bool clear_selection();
-    void clear_selection_unseen();
 
-    static std::vector<battle::DeploymentOper> find_cards(const cv::Mat& image);
-    // Updates the cards. False if one of them is unknown.
+    // nullopt if the hotbar could not be read.
+    static std::optional<std::vector<battle::DeploymentOper>> find_cards(const cv::Mat& image);
+    fast::CardState card_state(const cv::Mat& image, const Attempt& attempt) const;
+    // Updates the cards. False if it failed or one of them is unknown.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
     bool select_card();
     bool select_operator(const Point& location, Report& report);
-    bool press_operator_button(const Point& button, Report& report);
+    bool press_operator_button(const Point& button, size_t index, const Point& location, Report& report);
 
-    bool deploy(const battle::copilot::Action& action, Report& report);
-    bool use_skill(const battle::copilot::Action& action, Report& report);
-    bool retreat(const battle::copilot::Action& action, Report& report);
+    bool deploy(size_t index, Report& report);
+    bool use_skill(size_t index, Report& report);
+    bool retreat(size_t index, Report& report);
+
+    enum class Earlier
+    {
+        NotDone,
+        Done,
+        CannotTell,
+    };
+
+    // Whether run_paused() did this action after all. Records it if so.
+    Earlier check_attempt(size_t index);
+    fast::CardState find_card_running(const Attempt& attempt);
 
     bool send(const std::vector<fast::TouchStep>& steps);
     // Sends a sequence that lets the game run for gap_ms and pauses it again.
@@ -102,12 +131,11 @@ private:
     int64_t m_last_look_at = 0;
     bool m_may_be_paused = false;
     bool m_resuming = false; // clean up even after Stop
-    bool m_blind = false;    // the last screenshot failed
+    std::optional<Attempt> m_attempt;
 
     cv::Mat m_clean;
     std::vector<fast::Pos> m_cards;           // every card, as last seen with nothing selected
     std::optional<fast::Pos> m_usable_card;   // one that can be selected
-    std::optional<fast::Pos> m_selected_card; // the last card tapped or dragged, while it may be selected
-    bool m_operator_selected = false;
+    std::optional<fast::Pos> m_selected_card; // the card selected by select_card()
 };
 } // namespace asst

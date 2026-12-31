@@ -37,12 +37,16 @@ public:
     // True once the screen shows a paused game. Gives up on Stop, at the end of the battle and after limit_ms.
     bool pause();
 
-    // True once the screen shows a running game. Goes on after Stop. If no screenshot can be taken, as with
-    // adb after Stop, it taps once if the game was last known to be paused, and returns false.
+    // True once the screen shows a running game. Goes on after Stop. If no screenshot can be taken, it taps once
+    // if the game was last known to be paused, and returns false.
     bool resume();
 
     // Tell it about every other touch sequence that presses the pause button, always an even number of times.
     void pressed_in_pairs(bool sent);
+
+    // Tell it when other code may have pressed the pause button. The state is then unknown, and the screen is
+    // believed only after retry_ms.
+    void pressed_elsewhere();
 
     int64_t last_tap_ms() const { return m_touched_at; }
 

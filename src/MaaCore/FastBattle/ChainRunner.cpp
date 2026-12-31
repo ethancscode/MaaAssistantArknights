@@ -61,6 +61,19 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
     return game.can_run(index) && game.run_paused(index) ? InPause::Done : InPause::Failed;
 }
 
+bool resume_surely(IChainGame& game)
+{
+    while (true) {
+        const bool last_try = game.stop_requested();
+        if (game.resume()) {
+            return true;
+        }
+        if (last_try || !game.in_battle()) {
+            return false;
+        }
+    }
+}
+
 const char* outcome_name(ActionOutcome outcome)
 {
     switch (outcome) {
@@ -95,8 +108,7 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
     if (!game.in_battle()) {
         return outcomes;
     }
-    // If the game may still be paused, normal actions would be pressed into a paused game.
-    if (!game.resume() || result != InPause::Failed) {
+    if (!resume_surely(game) || result != InPause::Failed) {
         return outcomes;
     }
     for (; index < range.end && !must_quit(game); ++index) {

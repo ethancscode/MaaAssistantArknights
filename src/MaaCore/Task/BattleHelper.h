@@ -55,8 +55,8 @@ protected:
         std::vector<battle::DeploymentOper>& cur_opers,
         const std::vector<battle::DeploymentOper>& old_deployment_opers,
         bool stop_on_unknown);
-    // Whether the card of this operator is among those in opers.
-    static bool has_card_of(const std::vector<battle::DeploymentOper>& opers, const battle::DeploymentOper& wanted);
+    // The operator this card fits best, of those in known and all known avatars of its role. Empty if none fits.
+    static std::string name_card(const battle::DeploymentOper& card, const std::vector<battle::DeploymentOper>& known);
     bool update_kills(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
     bool update_cost(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
 

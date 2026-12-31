@@ -15,6 +15,8 @@ public:
     void set_speed(double speed, int64_t now_ms);
     int64_t elapsed_ms(int64_t now_ms) const; // 0 before start
 
+    bool paused() const { return m_paused; }
+
 private:
     // Game time from the last change up to now.
     double since_change(int64_t now_ms) const;

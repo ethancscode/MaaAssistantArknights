@@ -76,10 +76,26 @@ static int test_no_drift()
     return 0;
 }
 
+static int test_paused()
+{
+    GameClock clock;
+    CHECK(!clock.paused());
+    clock.start(0);
+    clock.pause(10);
+    CHECK(clock.paused());
+    clock.resume(20);
+    CHECK(!clock.paused());
+    return 0;
+}
+
 int main()
 {
-    for (auto test :
-         { test_pause_is_not_counted, test_repeats_change_nothing, test_speed, test_start_resets, test_no_drift }) {
+    for (auto test : { test_pause_is_not_counted,
+                       test_repeats_change_nothing,
+                       test_speed,
+                       test_start_resets,
+                       test_no_drift,
+                       test_paused }) {
         if (int r = test()) {
             return r;
         }
