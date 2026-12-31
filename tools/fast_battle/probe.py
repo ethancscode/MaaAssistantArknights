@@ -3,6 +3,7 @@
 All coordinates are on the 1280x720 landscape screen. Run with -h for the commands.
 """
 import argparse
+import base64
 import collections
 import csv
 import json
@@ -31,6 +32,11 @@ DEFAULT_HOLD = 50
 SWIPE_INTERVAL = 5     # ms between swipe moves
 DP_BAR = (1160, 541, 120, 3)  # read off a screenshot; the right end is assumed
 BAR_THRESHOLD = 128
+PLAY_ICON = ((1191, 40), (1224, 53), (1196, 66))  # corners, clockwise
+PLAY_AREA = (1178, 33, 53, 39)
+SPEED_AREA = (1069, 22, 55, 59)
+CARD_EDGE = (0, 578, SCREEN_W, 10)  # only a selected card is high enough to reach it
+UNTIL_THRESHOLD, UNTIL_MAX_FRAMES = 0.9, 60  # MAA's defaults
 SETTLE = 0.4           # seconds for the screen to catch up after a touch
 
 Device = collections.namedtuple("Device", "max_contacts max_x max_y pressure orientation")
@@ -203,6 +209,76 @@ def statistics(values):
     counts = collections.Counter(round(v, 3) for v in values)
     return {"mean": sum(values) / len(values), "min": min(values), "max": max(values),
             "histogram": sorted(counts.items())}
+
+
+def shows_paused(image):
+    """The pause button shows its triangle, judged as shows_play_icon in ScreenCheck.cpp does."""
+    left, top, width, _ = PLAY_AREA
+    data = crop(image, PLAY_AREA)
+    both = either = 0
+    for i in range(0, len(data), 4):
+        x, y = left + i // 4 % width, top + i // 4 // width
+        white = min(data[i:i + 3]) >= 200
+        inside = all((x2 - x1) * (y - y1) >= (y2 - y1) * (x - x1)
+                     for (x1, y1), (x2, y2) in zip(PLAY_ICON, PLAY_ICON[1:] + PLAY_ICON[:1]))
+        both += white and inside
+        either += white or inside
+    return both >= either * 0.7
+
+
+def shows_selection(image):
+    """What is selected: "card", "operator" or None."""
+    # MAA's BattleSpeedButton: the button is greyed out while something is selected.
+    data = crop(image, SPEED_AREA)
+    bright = sum(0.299 * r + 0.587 * g + 0.114 * b >= 245.5
+                 for r, g, b in zip(data[::4], data[1::4], data[2::4]))
+    if bright > 160:
+        return None
+    # A selected card is raised and has a white edge.
+    data, width = crop(image, CARD_EDGE), CARD_EDGE[2]
+    for row in range(CARD_EDGE[3]):
+        run = 0
+        for i in range(row * width * 4, (row + 1) * width * 4, 4):
+            run = run + 1 if min(data[i:i + 3]) >= 200 else 0
+            if run >= 60:
+                return "card"
+    return "operator"
+
+
+def check_area(area):
+    x, y, w, h = area
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > SCREEN_W or y + h > SCREEN_H:
+        raise ProbeError(f"the area {tuple(area)} is not inside {SCREEN_W}x{SCREEN_H}")
+
+
+def until_block(image, area):
+    """The strategy field that waits until the area looks as it does in this image."""
+    check_area(area)
+    if (image.width, image.height) != (SCREEN_W, SCREEN_H):
+        raise ProbeError(f"the screen is {image.width}x{image.height}, "
+                         f"but coordinates in a strategy need {SCREEN_W}x{SCREEN_H}")
+    png = png_bytes(Image(area[2], area[3], crop(image, area)))
+    return {"until": {"image": base64.b64encode(png).decode(), "rect": list(area),
+                      "threshold": UNTIL_THRESHOLD, "max_frames": UNTIL_MAX_FRAMES}}
+
+
+def block_text(block):
+    """Valid JSON whose middle line can be pasted into an action."""
+    return "{\n" + json.dumps(block)[1:-1] + "\n}"
+
+
+def capture_warnings(image):
+    warnings = []
+    if not shows_paused(image):
+        warnings.append("the game is not paused, so the picture may be blurred or already outdated")
+    selection = shows_selection(image)
+    if selection != "card":
+        state = "an operator is selected, not a card" if selection else "no card is selected"
+        warnings.append(
+            f"{state}. MAA selects the leftmost card that is not on cooldown before it compares, "
+            "which moves the camera and colours the tiles, so this picture can only match if "
+            "there is no such card. Pause, tap that card and capture again")
+    return warnings
 
 
 def require_paused(image, reference):
@@ -420,6 +496,10 @@ def parse_args(argv):
     step.add_argument("gap", type=int, metavar="GAP_MS")
     hold(step)
     add("sequence", "run a JSON list of steps").add_argument("file")
+    capture = add("capture", "print an area as an \"until\" block for a strategy; "
+                             "first pause and select the leftmost card that is not on cooldown")
+    for name in ("x", "y", "w", "h"):
+        capture.add_argument(name, type=int)
     meas = add("measure-step", "while paused: step repeatedly and watch the DP bar")
     meas.add_argument("gap", type=int, metavar="GAP_MS")
     meas.add_argument("--count", type=int, default=50)
@@ -443,6 +523,15 @@ def run(args):
     if args.command == "calibrate-pause":
         save(PAUSE_REF, crop(screenshot(), PAUSE_AREA))
         print(PAUSE_REF)
+        return
+    if args.command == "capture":
+        area = (args.x, args.y, args.w, args.h)
+        check_area(area)
+        image = screenshot()
+        block = until_block(image, area)
+        for warning in capture_warnings(image):
+            print(f"warning: {warning}", file=sys.stderr)
+        print(block_text(block))
         return
 
     if maa_running():

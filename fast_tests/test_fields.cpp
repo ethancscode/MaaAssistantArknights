@@ -23,11 +23,11 @@ static std::vector<FastActionView> views(std::initializer_list<bool> chains)
 static UntilSpec until_spec()
 {
     UntilSpec spec;
-    spec.png = { 1, 2, 3 };
     spec.x = 10;
     spec.y = 20;
     spec.w = 30;
     spec.h = 40;
+    spec.pixels.resize(30 * 40 * 3);
     return spec;
 }
 
@@ -139,7 +139,9 @@ static int test_until_values()
     }
 
     spec = until_spec();
-    spec.png.clear();
+    spec.pixels.clear();
+    CHECK(fails_at(validate_until(spec), 1));
+    spec.pixels.resize(30 * 40 * 3 - 1);
     CHECK(fails_at(validate_until(spec), 1));
 
     struct Area
@@ -158,7 +160,8 @@ static int test_until_values()
         spec.y = area.y;
         spec.w = area.w;
         spec.h = area.h;
-        CHECK(fails_at(validate_until(spec), 1));
+        const auto error = validate_until(spec);
+        CHECK(fails_at(error, 1) && error->find("until.rect must be") != std::string::npos);
     }
 
     spec = until_spec();
@@ -166,6 +169,7 @@ static int test_until_values()
     spec.y = 0;
     spec.w = 1280;
     spec.h = 720;
+    spec.pixels.resize(1280 * 720 * 3);
     CHECK(!validate_until(spec));
     return 0;
 }

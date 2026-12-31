@@ -1,14 +1,32 @@
 #include "CopilotConfig.h"
 
+#include <format>
 #include <meojson/json.hpp>
 #include <set>
 
 #include "Config/Miscellaneous/BattleDataConfig.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "TilePack.h"
 #include "Utils/Logger.hpp"
 
 using namespace asst::battle;
 using namespace asst::battle::copilot;
+
+// Three bytes per pixel. Empty if it cannot be decoded.
+static cv::Mat decode_picture(const std::vector<uint8_t>& png)
+{
+    if (png.empty()) {
+        return {};
+    }
+    try {
+        return cv::imdecode(png, cv::IMREAD_COLOR);
+    }
+    catch (const cv::Exception& e) {
+        // OpenCV throws for some broken files, for example if the size they claim is too large.
+        LogError << __FUNCTION__ << "|" << e.what();
+        return {};
+    }
+}
 
 // Reads an action's "until" object. On failure returns the reason.
 static std::optional<std::string> parse_until(const json::value& json, asst::fast::UntilSpec& until)
@@ -20,11 +38,14 @@ static std::optional<std::string> parse_until(const json::value& json, asst::fas
     if (!json.contains("image") || !json.at("image").is_string()) {
         return "until.image must be a base64 string";
     }
-    auto png = asst::fast::decode_base64(json.at("image").as_string());
+    const auto png = asst::fast::decode_base64(json.at("image").as_string());
     if (!png) {
         return "until.image is not valid base64";
     }
-    until.png = std::move(*png);
+    const cv::Mat picture = decode_picture(*png);
+    if (picture.empty()) {
+        return "until.image is not a picture that can be decoded";
+    }
 
     if (!json.contains("rect") || !json.at("rect").is_array() || json.at("rect").as_array().size() != 4) {
         return "until.rect must be an array of four integers [x, y, w, h]";
@@ -39,6 +60,18 @@ static std::optional<std::string> parse_until(const json::value& json, asst::fas
     until.y = rect[1].as_integer();
     until.w = rect[2].as_integer();
     until.h = rect[3].as_integer();
+    if (picture.cols != until.w || picture.rows != until.h) {
+        return std::format(
+            "until.image is {}x{}, but until.rect is {}x{}",
+            picture.cols,
+            picture.rows,
+            until.w,
+            until.h);
+    }
+    for (int y = 0; y < picture.rows; ++y) {
+        const uint8_t* row = picture.ptr<uint8_t>(y);
+        until.pixels.insert(until.pixels.end(), row, row + static_cast<size_t>(picture.cols) * 3);
+    }
 
     if (json.contains("threshold")) {
         if (!json.at("threshold").is_number()) {

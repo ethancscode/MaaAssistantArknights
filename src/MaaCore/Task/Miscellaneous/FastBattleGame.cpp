@@ -13,6 +13,7 @@
 #include "Controller/Controller.h"
 #include "Utils/Logger.hpp"
 #include "Vision/Battle/BattlefieldMatcher.h"
+#include "Vision/Matcher.h"
 
 using namespace asst::battle;
 using namespace asst::battle::copilot;
@@ -22,6 +23,7 @@ static constexpr int LookIntervalMs = 16;
 static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
 static constexpr int MaxStepGapMs = 1000;
+static constexpr int UntilMargin = 4; // pixels on each side that the picture may have moved
 
 static asst::fast::Pos to_pos(const asst::Point& point)
 {
@@ -64,6 +66,22 @@ static asst::fast::CardKind card_kind(const DeploymentOper& card, const std::str
     return name == wanted.name ? asst::fast::CardKind::Wanted : asst::fast::CardKind::Other;
 }
 
+// How well until's picture fits near its place, at most 1.
+static double picture_score(const cv::Mat& image, const asst::fast::UntilSpec& until)
+{
+    const cv::Mat picture(until.h, until.w, CV_8UC3, const_cast<uint8_t*>(until.pixels.data()));
+    asst::Matcher matcher(
+        image,
+        asst::Rect(until.x - UntilMargin, until.y - UntilMargin, until.w + 2 * UntilMargin, until.h + 2 * UntilMargin));
+    matcher.set_templ(picture);
+    matcher.set_method(asst::MatchMethod::Ccoeff);
+    // Below its threshold the matcher returns no score, but every score is to be logged.
+    matcher.set_threshold(0.0);
+    matcher.set_log_tracing(false);
+    const auto result = matcher.analyze();
+    return result ? result->score : -1.0;
+}
+
 asst::FastBattleGame::FastBattleGame(BattleProcessTask& task) :
     m_task(task),
     m_started_at(BattleProcessTask::steady_now_ms()),
@@ -96,6 +114,7 @@ void asst::FastBattleGame::begin_chain(fast::ChainRange range)
     m_reports.assign(range.end - range.begin, Report {});
     m_pause.forget();
     m_attempt.reset();
+    m_until_looks = 0;
     m_clean.release();
     // Cards from before the chain, in case BulletTime left one selected.
     m_cards = card_positions(m_task.m_cur_deployment_opers);
@@ -474,10 +493,37 @@ bool asst::FastBattleGame::step(int frames)
     return true;
 }
 
-bool asst::FastBattleGame::matches(const fast::UntilSpec&)
+bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
 {
-    LogError << __FUNCTION__ << "| until is not supported yet";
-    return false;
+    LogTraceFunction;
+
+    ++m_until_looks;
+    if (!enter_step_view()) {
+        return false;
+    }
+    const bool card_selected = m_selected_card.has_value();
+    if (m_usable_card && !card_selected) {
+        LogWarn << __FUNCTION__ << "| no card selected, so the picture cannot match" << VAR(m_until_looks);
+        return false;
+    }
+    const auto screen = wait_screen(
+        [&](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused && s.view.selected == card_selected; },
+        VerifyTimeoutMs);
+    if (!screen) {
+        LogWarn << __FUNCTION__ << "| no usable screenshot" << VAR(m_until_looks);
+        // What is selected is not known, so the next step finds out.
+        m_clean.release();
+        return false;
+    }
+
+    const double score = picture_score(screen->image, until);
+    const bool matched = score >= until.threshold;
+    LogInfo << __FUNCTION__ << VAR(matched) << VAR(score) << VAR(until.threshold) << VAR(m_until_looks)
+            << VAR(card_selected);
+    if (matched) {
+        m_until_looks = 0;
+    }
+    return matched;
 }
 
 // ———————————————— actions ————————————————

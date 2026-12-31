@@ -132,7 +132,7 @@ static std::vector<FastFields> plain(size_t count)
 static UntilSpec until_spec(int max_frames = 60)
 {
     UntilSpec spec;
-    spec.png = { 1 };
+    spec.pixels = { 1, 1, 1 };
     spec.w = 1;
     spec.h = 1;
     spec.max_frames = max_frames;

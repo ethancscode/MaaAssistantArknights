@@ -1,4 +1,8 @@
 """Offline tests for probe.py. Nothing here talks to the emulator."""
+import base64
+import contextlib
+import io
+import json
 import os
 import struct
 import sys
@@ -199,6 +203,96 @@ class Measuring(unittest.TestCase):
             probe.measure(lambda: next(frames), lambda: steps.append(1), 3, ref,
                           (100, 500, 100, 2), 128, lambda *row: rows.append(row))
         self.assertEqual((len(steps), rows), (1, []))
+
+
+def decode_png(png):
+    """Read back what png_bytes wrote: its size and RGBA pixels."""
+    width, height = struct.unpack(">2I", png[16:24])
+    size, = struct.unpack(">I", png[33:37])
+    rows = zlib.decompress(png[41:41 + size])
+    stride = width * 4 + 1
+    return width, height, b"".join(rows[y * stride + 1:(y + 1) * stride] for y in range(height))
+
+
+class Capturing(unittest.TestCase):
+    def screen(self, paused=True, selected="card"):
+        img = image(1280, 720, (60, 60, 60))
+        data = bytearray(img.rgba)
+
+        def white(x, y, w):
+            data[(y * 1280 + x) * 4:(y * 1280 + x + w) * 4] = bytes((245, 245, 245, 255)) * w
+
+        if paused:  # the triangle; two bars otherwise
+            for y in range(40, 67):
+                white(1191 + (y - 40) * 5 // 26, y, max(32 - abs(y - 53) * 31 // 13, 1))
+        else:
+            for y in range(40, 67):
+                white(1195, y, 8)
+                white(1212, y, 8)
+        if selected is None:
+            for y in range(30, 50):
+                data[(y * 1280 + 1075) * 4:(y * 1280 + 1095) * 4] = bytes((255,) * 80)
+        if selected == "card":
+            white(1043, 583, 118)
+        return probe.Image(1280, 720, bytes(data))
+
+    def run_capture(self, img, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(probe, "adb") as adb, \
+                mock.patch.object(probe, "connect") as connect, \
+                mock.patch.object(probe, "save") as save, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            adb.return_value = struct.pack("<3I", img.width, img.height, 1) + img.rgba
+            code = probe.main(["capture", *map(str, argv)])
+        connect.assert_not_called()
+        save.assert_not_called()
+        self.assertIn(adb.call_args_list, ([], [mock.call("exec-out", "screencap")]))
+        return code, out.getvalue(), err.getvalue(), adb.call_count
+
+    def test_block_is_valid_json_with_the_fields_the_core_reads(self):
+        img = paint(self.screen(), 700, 300, 3, 2, (9, 8, 7))
+        code, out, err, _ = self.run_capture(img, 699, 300, 5, 4)
+        self.assertEqual((code, err), (0, ""))
+        until = json.loads(out)["until"]
+        self.assertEqual(set(until), {"image", "rect", "threshold", "max_frames"})
+        self.assertEqual(until["rect"], [699, 300, 5, 4])
+        self.assertEqual((until["threshold"], until["max_frames"]), (0.9, 60))
+        self.assertEqual(decode_png(base64.b64decode(until["image"], validate=True)),
+                         (5, 4, probe.crop(img, (699, 300, 5, 4))))
+
+    def test_middle_line_can_be_pasted_into_an_action(self):
+        _, out, _, _ = self.run_capture(self.screen(), 0, 0, 1280, 1)
+        line = out.splitlines()[1]
+        action = json.loads('{"type": "Skill", ' + line + "}")
+        self.assertEqual(action["until"]["rect"], [0, 0, 1280, 1])
+
+    def test_refuses_areas_off_the_screen_before_asking_the_device(self):
+        for area in ((-1, 0, 5, 5), (0, -1, 5, 5), (0, 0, 0, 5), (0, 0, 5, -5),
+                     (1276, 0, 5, 5), (0, 716, 5, 5)):
+            with self.subTest(area=area):
+                code, out, err, calls = self.run_capture(self.screen(), *area)
+                self.assertEqual((code, out, calls), (1, "", 0))
+                self.assertIn("1280x720", err)
+        self.assertEqual(self.run_capture(self.screen(), 1275, 715, 5, 5)[0], 0)
+
+    def test_refuses_another_resolution(self):
+        code, out, err, _ = self.run_capture(image(1920, 1080), 0, 0, 5, 5)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("1920x1080", err)
+
+    def test_warnings(self):
+        for paused, selected, expected in (
+                (True, "card", []),
+                (False, "card", ["not paused"]),
+                (True, None, ["no card is selected"]),
+                (True, "operator", ["an operator is selected"]),
+                (False, None, ["not paused", "no card is selected"])):
+            with self.subTest(paused=paused, selected=selected):
+                code, out, err, _ = self.run_capture(self.screen(paused, selected), 0, 0, 5, 5)
+                self.assertEqual((code, len(err.splitlines())), (0, len(expected)))
+                self.assertIn("until", json.loads(out))
+                for line, text in zip(err.splitlines(), expected):
+                    self.assertIn(text, line)
 
 
 class AdbSettings(unittest.TestCase):

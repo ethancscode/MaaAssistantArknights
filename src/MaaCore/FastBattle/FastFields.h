@@ -14,7 +14,7 @@ namespace asst::fast
 // Wait until the given screen area (1280x720 coordinates) looks like the picture.
 struct UntilSpec
 {
-    std::vector<uint8_t> png;
+    std::vector<uint8_t> pixels; // the decoded picture, w * h times blue, green, red
     int x = 0;
     int y = 0;
     int w = 0;

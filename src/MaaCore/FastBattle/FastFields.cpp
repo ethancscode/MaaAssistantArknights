@@ -7,13 +7,13 @@ static constexpr int ScreenHeight = 720;
 
 static std::optional<std::string> check_until(const UntilSpec& until)
 {
-    if (until.png.empty()) {
-        return "until.image is empty";
-    }
     // Compared by subtraction so that huge values cannot overflow.
     if (until.w <= 0 || until.h <= 0 || until.x < 0 || until.y < 0 || until.w > ScreenWidth - until.x ||
         until.h > ScreenHeight - until.y) {
         return "until.rect must be a non-empty area inside 1280x720";
+    }
+    if (until.pixels.size() != static_cast<size_t>(until.w) * until.h * 3) {
+        return "until.image must be exactly as large as until.rect";
     }
     // Written this way round so that NaN is refused too.
     if (!(until.threshold >= 0.0 && until.threshold <= 1.0)) {

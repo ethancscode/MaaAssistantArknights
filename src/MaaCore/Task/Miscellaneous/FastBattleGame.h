@@ -152,6 +152,7 @@ private:
     bool m_connection_lost = false; // reconnecting failed
     bool m_does_not_resume = false;
     std::optional<Attempt> m_attempt;
+    int m_until_looks = 0;                    // by matches() for the current until
 
     Screen m_seen;                            // the last look of m_pause
     cv::Mat m_kept;                           // an earlier one, to compare
