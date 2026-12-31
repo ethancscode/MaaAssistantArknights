@@ -55,6 +55,7 @@ void asst::BattleHelper::clear()
     m_kills = 0;
     m_total_kills = 0;
     m_stopwatch_enabled = false;
+    m_game_slowed = false;
     m_cur_deployment_opers.clear();
     m_battlefield_opers.clear();
     m_used_tiles.clear();
@@ -130,6 +131,14 @@ std::optional<asst::BestMatcher::Result>
     }
 
     return std::nullopt;
+}
+
+bool asst::BattleHelper::has_card_of(const std::vector<DeploymentOper>& opers, const DeploymentOper& wanted)
+{
+    const std::vector avatar { std::make_pair(wanted.name, wanted.avatar) };
+    return std::ranges::any_of(opers, [&](const DeploymentOper& oper) {
+        return oper.role == wanted.role && analyze_oper_with_cache(oper, avatar).has_value();
+    });
 }
 
 bool asst::BattleHelper::update_deployment_(
@@ -291,6 +300,7 @@ bool asst::BattleHelper::update_deployment(bool init, const cv::Mat& reusable, b
 
     if (!update_deployment_(oper_result_opt->deployment, old_deployment_opers, false)) {
         // 发现未知干员，暂停游戏后再重新识别干员
+        note_game_paused(true);
         do {
             pause();
             // 在刚进入游戏的时候（画面刚刚完全亮起来的时候），点暂停是没反应的
@@ -324,6 +334,7 @@ bool asst::BattleHelper::update_deployment(bool init, const cv::Mat& reusable, b
         }
         update_deployment_(oper_result_opt->deployment, old_deployment_opers, true);
         pause();
+        note_game_paused(false);
         cancel_oper_selection();
         image = m_inst_helper.ctrler()->get_image();
     }
@@ -450,7 +461,9 @@ bool asst::BattleHelper::deploy_oper(
         ControlFeat::support(m_inst_helper.ctrler()->support_features(), ControlFeat::SWIPE_WITH_PAUSE);
     if (deploy_with_pause) {
         pause();
+        note_game_paused(true);
     }
+    note_game_slowed(true);
     Point oper_point(oper_rect.x + oper_rect.width / 2, oper_rect.y + oper_rect.height / 2);
     m_inst_helper.ctrler()->swipe(
         oper_point,
@@ -462,30 +475,10 @@ bool asst::BattleHelper::deploy_oper(
 
     // 拖动干员朝向
     if (direction != DeployDirection::None) {
-        static const std::unordered_map<DeployDirection, Point> DirectionMap = {
-            { DeployDirection::Right, Point::right() }, { DeployDirection::Down, Point::down() },
-            { DeployDirection::Left, Point::left() },   { DeployDirection::Up, Point::up() },
-            { DeployDirection::None, Point::zero() },
-        };
-
-        // 计算往哪边拖动
-        const Point& direction_target = DirectionMap.at(direction);
-
-        // 将方向转换为实际的 swipe end 坐标点，并对滑动距离进行缩放
-        const auto scale_size = m_inst_helper.ctrler()->get_scale_size();
-        static const int coeff =
-            static_cast<int>(swipe_oper_task_ptr->special_params.at(0) * scale_size.second / 720.0);
-        Point end_point = target_point + (direction_target * coeff);
-
-        fix_swipe_out_of_limit(
-            target_point,
-            end_point,
-            scale_size.first,
-            scale_size.second,
-            swipe_oper_task_ptr->special_params.at(1));
+        const auto [start_point, end_point] = calc_direction_swipe(target_point, direction);
 
         m_inst_helper.sleep(use_oper_task_ptr->post_delay);
-        m_inst_helper.ctrler()->swipe(target_point, end_point, swipe_oper_task_ptr->post_delay);
+        m_inst_helper.ctrler()->swipe(start_point, end_point, swipe_oper_task_ptr->post_delay);
         // 仅简单复用，该延迟含义与此处逻辑无关 by MistEO
         m_inst_helper.sleep(use_oper_task_ptr->pre_delay);
     }
@@ -493,8 +486,46 @@ bool asst::BattleHelper::deploy_oper(
     if (deploy_with_pause) {
         // m_inst_helper.ctrler()->press_esc();
         ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+        note_game_paused(false);
     }
+    note_game_slowed(false);
 
+    record_deployment(oper_role, oper_name, loc);
+    // root-cause: the deployment animation takes 166 ms
+    m_inst_helper.sleep(200); // 部署完会有 166 ms 的动画
+
+    return true;
+}
+
+std::pair<asst::Point, asst::Point>
+    asst::BattleHelper::calc_direction_swipe(Point target_point, battle::DeployDirection direction)
+{
+    const auto swipe_oper_task_ptr = Task.get("BattleSwipeOper");
+    static const std::unordered_map<DeployDirection, Point> DirectionMap = {
+        { DeployDirection::Right, Point::right() }, { DeployDirection::Down, Point::down() },
+        { DeployDirection::Left, Point::left() },   { DeployDirection::Up, Point::up() },
+        { DeployDirection::None, Point::zero() },
+    };
+
+    // 计算往哪边拖动
+    const Point& direction_target = DirectionMap.at(direction);
+
+    // 将方向转换为实际的 swipe end 坐标点，并对滑动距离进行缩放
+    const auto scale_size = m_inst_helper.ctrler()->get_scale_size();
+    static const int coeff = static_cast<int>(swipe_oper_task_ptr->special_params.at(0) * scale_size.second / 720.0);
+    Point end_point = target_point + (direction_target * coeff);
+
+    fix_swipe_out_of_limit(
+        target_point,
+        end_point,
+        scale_size.first,
+        scale_size.second,
+        swipe_oper_task_ptr->special_params.at(1));
+    return { target_point, end_point };
+}
+
+void asst::BattleHelper::record_deployment(battle::Role role, const std::string& name, const Point& loc)
+{
     // for SSS, multiple operator may be deployed at the same location.
     if (m_used_tiles.contains(loc)) {
         const auto& pre_oper = m_used_tiles.at(loc);
@@ -504,8 +535,8 @@ bool asst::BattleHelper::deploy_oper(
     }
 
     // 肉鸽中，一个干员可能被部署多次
-    battle::OperNameTag oper_tag { oper_role, oper_name };
-    if (m_battlefield_opers.contains(oper_tag) && oper_role != battle::Role::Drone) {
+    battle::OperNameTag oper_tag { role, name };
+    if (m_battlefield_opers.contains(oper_tag) && role != battle::Role::Drone) {
         Point pre_loc = m_battlefield_opers.at(oper_tag);
         LogInfo << "remove deploy failed oper" << oper_tag << pre_loc;
         m_battlefield_opers.erase(oper_tag);
@@ -513,10 +544,7 @@ bool asst::BattleHelper::deploy_oper(
         // m_used_tiles.erase(pre_loc);
     }
 
-    register_deployed_oper(oper_role, oper_name, loc);
-    m_inst_helper.sleep(200); // 部署完会有 166 ms 的动画
-
-    return true;
+    register_deployed_oper(role, name, loc);
 }
 
 bool asst::BattleHelper::retreat_oper(const std::string& name)
@@ -552,12 +580,20 @@ bool asst::BattleHelper::retreat_oper(const Point& loc, bool manually)
         return false;
     }
 
-    m_used_tiles.erase(loc);
     if (manually) {
-        std::erase_if(m_battlefield_opers, [&loc](const auto& pair) -> bool { return pair.second == loc; });
+        forget_oper_at(loc);
+    }
+    else {
+        m_used_tiles.erase(loc);
     }
     cancel_oper_selection(); // 兜底一下, 防止格子上面并没有干员, 导致点到隔壁格子
     return true;
+}
+
+void asst::BattleHelper::forget_oper_at(const Point& loc)
+{
+    m_used_tiles.erase(loc);
+    std::erase_if(m_battlefield_opers, [&loc](const auto& pair) -> bool { return pair.second == loc; });
 }
 
 bool asst::BattleHelper::set_unit_location(battle::Role role, const std::string& name, const Point& loc)
@@ -665,6 +701,14 @@ bool asst::BattleHelper::use_skill(const Point& loc, int timeout_ms)
     LogTraceFunction;
 
     return click_oper_on_battlefield(loc) && click_skill(timeout_ms) && m_inst_helper.sleep(200);
+}
+
+bool asst::BattleHelper::is_skill_button_ready(const cv::Mat& top_view)
+{
+    Matcher skill_analyzer { top_view };
+    skill_analyzer.set_task_info("BattleSkillReadyOnClick-TopView");
+    skill_analyzer.set_roi({ 250, 250, 250, 250 });
+    return skill_analyzer.analyze().has_value();
 }
 
 bool asst::BattleHelper::check_pause_button(const cv::Mat& reusable)
@@ -977,6 +1021,7 @@ bool asst::BattleHelper::click_oper_on_battlefield(const Point& loc)
     const Point& target_point = target_iter->second.pos;
 
     m_inst_helper.ctrler()->click(target_point);
+    note_game_slowed(true);
     m_inst_helper.sleep(use_oper_task_ptr->pre_delay);
 
     return true;
@@ -990,12 +1035,15 @@ bool asst::BattleHelper::click_retreat()
 
     if (deploy_with_pause) {
         ProcessTask(this_task(), { "BattlePause" }).run();
+        note_game_paused(true);
     }
     // return ProcessTask(this_task(), { "BattleOperRetreatJustClick" }).run();
     bool ret = m_inst_helper.ctrler()->click(m_retreat_button_pos);
+    note_game_slowed(false);
 
     if (deploy_with_pause) {
         ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+        note_game_paused(false);
     }
     return ret;
 }
@@ -1010,6 +1058,7 @@ bool asst::BattleHelper::click_skill(int timeout_ms)
     bool pausing = false;
     if (timeout_ms == 0 && deploy_with_pause) {
         pausing = ProcessTask(this_task(), { "BattlePause" }).run();
+        note_game_paused(pausing);
     }
 
     cv::Mat top_view;
@@ -1021,13 +1070,12 @@ bool asst::BattleHelper::click_skill(int timeout_ms)
             return false;
         }
         top_view = get_top_view(image, true, m_has_multi_stages);
-        Matcher skill_analyzer { top_view };
-        skill_analyzer.set_task_info("BattleSkillReadyOnClick-TopView");
-        skill_analyzer.set_roi({ 250, 250, 250, 250 });
-        if (skill_analyzer.analyze()) {
+        if (is_skill_button_ready(top_view)) {
             m_inst_helper.ctrler()->click(m_skill_button_pos);
+            note_game_slowed(false);
             if (pausing) {
                 ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+                note_game_paused(false);
             }
             return true;
         }
@@ -1054,12 +1102,15 @@ bool asst::BattleHelper::click_skill(int timeout_ms)
     cancel_oper_selection();
     if (pausing) {
         ProcessTask(this_task(), { "BattlePauseCancel" }).run();
+        note_game_paused(false);
     }
     return false;
 }
 
 bool asst::BattleHelper::cancel_oper_selection()
 {
+    // Its post delay runs after the tap, so the speed changes before it.
+    note_game_slowed(false);
     return ProcessTask(this_task(), { "BattleCancelSelection" }).run();
 }
 
@@ -1210,11 +1261,55 @@ int asst::BattleHelper::elapsed_time()
     }
     auto now = std::chrono::steady_clock::now();
     auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_stopwatch_start_time).count();
+    if (m_use_game_clock) {
+        elapsed_ms = m_game_clock.elapsed_ms(steady_now_ms());
+    }
     if (elapsed_ms > std::numeric_limits<int>::max()) {
         Log.error(__FUNCTION__, "| elapsed time exceeds int maximum");
         return std::numeric_limits<int>::max();
     }
     return static_cast<int>(elapsed_ms);
+}
+
+int64_t asst::BattleHelper::steady_now_ms()
+{
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+}
+
+void asst::BattleHelper::restart_game_clock()
+{
+    if (m_use_game_clock) {
+        m_game_clock.start(steady_now_ms());
+        update_game_speed();
+    }
+}
+
+void asst::BattleHelper::note_game_paused(bool paused)
+{
+    if (!m_use_game_clock) {
+        return;
+    }
+    if (paused) {
+        m_game_clock.pause(steady_now_ms());
+    }
+    else {
+        m_game_clock.resume(steady_now_ms());
+    }
+}
+
+void asst::BattleHelper::note_game_slowed(bool slowed)
+{
+    m_game_slowed = slowed;
+    update_game_speed();
+}
+
+void asst::BattleHelper::update_game_speed()
+{
+    if (m_use_game_clock) {
+        const double speed = m_game_slowed ? 0.2 : (m_in_speedup ? 2.0 : 1.0);
+        m_game_clock.set_speed(speed, steady_now_ms());
+    }
 }
 
 void asst::BattleHelper::register_deployed_oper(battle::Role role, const std::string& name, const Point& loc)

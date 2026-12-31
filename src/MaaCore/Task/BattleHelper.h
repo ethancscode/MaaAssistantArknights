@@ -4,6 +4,7 @@
 
 #include "Common/AsstBattleDef.h"
 #include "Config/Miscellaneous/TilePack.h"
+#include "FastBattle/GameClock.h"
 #include "InstHelper.h"
 #include "MaaUtils/NoWarningCVMat.hpp"
 #include "Utils/Platform.hpp"
@@ -54,6 +55,8 @@ protected:
         std::vector<battle::DeploymentOper>& cur_opers,
         const std::vector<battle::DeploymentOper>& old_deployment_opers,
         bool stop_on_unknown);
+    // Whether the card of this operator is among those in opers.
+    static bool has_card_of(const std::vector<battle::DeploymentOper>& opers, const battle::DeploymentOper& wanted);
     bool update_kills(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
     bool update_cost(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
 
@@ -73,6 +76,8 @@ protected:
     bool use_skill(const std::string& name, int timeout_ms = 500'000);
     bool use_skill(battle::Role role, const std::string& name, int timeout_ms = 500'000);
     bool use_skill(const Point& loc, int timeout_ms = 500'000);
+    // Whether the skill button of the selected operator is ready, seen from above by get_top_view.
+    static bool is_skill_button_ready(const cv::Mat& top_view);
     bool check_pause_button(const cv::Mat& reusable = cv::Mat());
     bool check_skip_plot_button(const cv::Mat& reusable = cv::Mat());
     // 检查是否有战斗中带头像的对话框
@@ -115,6 +120,18 @@ protected:
     std::optional<Rect> get_oper_rect_on_deployment(battle::Role role, const std::string& name) const;
 
     int elapsed_time();
+    // The rest keeps the game clock right and does nothing unless m_use_game_clock is on.
+    void restart_game_clock();
+    void note_game_paused(bool paused);
+    void note_game_slowed(bool slowed); // an operator or a card is selected
+    void update_game_speed();
+    static int64_t steady_now_ms();
+
+    // The swipe that sets the direction after placing an operator on target_point.
+    std::pair<Point, Point> calc_direction_swipe(Point target_point, battle::DeployDirection direction);
+    // Records a deployment, replacing what was recorded for that tile and that operator.
+    void record_deployment(battle::Role role, const std::string& name, const Point& loc);
+    void forget_oper_at(const Point& loc);
 
     // 注册已部署干员及位置
     void register_deployed_oper(battle::Role role, const std::string& name, const Point& loc);
@@ -149,6 +166,9 @@ protected:
     int m_cost = 0;
     bool m_stopwatch_enabled = false;
     std::chrono::steady_clock::time_point m_stopwatch_start_time;
+    bool m_use_game_clock = false; // fast_input: the stopwatch counts game time
+    fast::GameClock m_game_clock;
+    bool m_game_slowed = false;
 
     std::vector<battle::DeploymentOper> m_cur_deployment_opers;
 

@@ -5,12 +5,17 @@
 #include "Common/AsstBattleDef.h"
 #include "Common/AsstTypes.h"
 #include "Config/Miscellaneous/TilePack.h"
+#include "FastBattle/ChainRunner.h"
 
 namespace asst
 {
+class FastBattleGame;
+
 class BattleProcessTask : public AbstractTask, public BattleHelper
 {
 public:
+    friend class FastBattleGame;
+
     BattleProcessTask(const AsstCallback& callback, Assistant* inst, std::string_view task_chain);
     virtual ~BattleProcessTask() override = default;
 
@@ -43,11 +48,22 @@ protected:
 
     bool to_group();
     bool do_action(const battle::copilot::Action& action, size_t index);
+    // The action itself, without its conditions and delays.
+    bool perform_action(const battle::copilot::Action& action, size_t index);
+
+    // For strategies with fast_input: runs every chain in one pause.
+    void run_fast_actions();
+    void run_fast_chain(fast::ChainRange range, const std::vector<fast::FastFields>& fields, int64_t started_at);
+    // Waits until the skill is ready or its timeout is over. False if the battle ended or Stop was pressed.
+    bool wait_skill_ready(const battle::copilot::Action& action);
+    std::optional<Point> find_oper_location(const battle::copilot::Action& action);
 
     // 将作业步骤中的name转换为具体干员名
     battle::OperNameTag get_name_from_group(battle::Role role, const std::string& oper_name_in_action);
-    void notify_action(const battle::copilot::Action& action);
+    void notify_action(const battle::copilot::Action& action, const json::object& timing = json::object());
     bool wait_condition(const battle::copilot::Action& action);
+    // Waits for enough DP and for the redeployment time. image may be empty.
+    bool wait_deployable(const battle::copilot::Action& action, cv::Mat image);
     bool enter_bullet_time(battle::Role role, const std::string& name, const std::optional<Point>& location);
     void sleep_and_do_strategy(unsigned millisecond);
 

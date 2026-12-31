@@ -14,6 +14,7 @@
 #include "Config/Miscellaneous/TilePack.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "FastBattleGame.h"
 #include "MaaUtils/ImageIo.h"
 #include "Task/ProcessTask.h"
 #include "Utils/Algorithm.hpp"
@@ -48,10 +49,16 @@ bool asst::BattleProcessTask::_run()
 
     to_group();
 
-    size_t action_size = get_combat_data().actions.size();
-    for (size_t i = 0; i < action_size && !need_exit() && m_in_battle; ++i) {
-        const auto& action = get_combat_data().actions.at(i);
-        do_action(action, i);
+    m_use_game_clock = get_combat_data().fast_input;
+    if (get_combat_data().fast_input) {
+        run_fast_actions();
+    }
+    else {
+        size_t action_size = get_combat_data().actions.size();
+        for (size_t i = 0; i < action_size && !need_exit() && m_in_battle; ++i) {
+            const auto& action = get_combat_data().actions.at(i);
+            do_action(action, i);
+        }
     }
 
     if (need_to_wait_until_end()) {
@@ -242,6 +249,15 @@ bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, s
         }
     }
 
+    const bool ret = perform_action(action, index);
+
+    sleep_and_do_strategy(action.post_delay);
+
+    return ret;
+}
+
+bool asst::BattleProcessTask::perform_action(const battle::copilot::Action& action, size_t index)
+{
     bool ret = false;
     const auto& [/*可unknown*/ role, name] = get_name_from_group(action.role, action.name);
     const auto& location = action.location;
@@ -380,6 +396,7 @@ bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, s
     case ActionType::ResetStopwatch:
         m_stopwatch_start_time = std::chrono::steady_clock::now();
         m_stopwatch_enabled = true;
+        restart_game_clock();
         break;
 
     case ActionType::SkillDaemon:
@@ -390,7 +407,7 @@ bool asst::BattleProcessTask::do_action(const battle::copilot::Action& action, s
         break;
     }
 
-    sleep_and_do_strategy(action.post_delay);
+    note_game_slowed(m_in_bullet_time);
 
     return ret;
 }
@@ -419,7 +436,7 @@ asst::battle::OperNameTag
     return m_oper_in_group.at(tag);
 }
 
-void asst::BattleProcessTask::notify_action(const battle::copilot::Action& action)
+void asst::BattleProcessTask::notify_action(const battle::copilot::Action& action, const json::object& timing)
 {
     const static std::unordered_map<ActionType, std::string> ActionNames = {
         { ActionType::Deploy, "Deploy" },
@@ -445,6 +462,9 @@ void asst::BattleProcessTask::notify_action(const battle::copilot::Action& actio
                                       { "doc", action.doc },
                                       { "doc_color", action.doc_color },
                                       { "elapsed_time", elapsed_time() } };
+    if (!timing.empty()) {
+        info["details"] |= json::object(timing);
+    }
     callback(AsstMsg::SubTaskExtraInfo, info);
 }
 
@@ -550,26 +570,164 @@ bool asst::BattleProcessTask::wait_condition(const Action& action)
 
     // 部署干员还要额外等待费用够或 CD 转好
     if (action.type == ActionType::Deploy) {
-        const auto& action_oper = get_name_from_group(action.role, action.name);
-        update_image_if_empty();
-        while (!need_exit()) {
-            if (!update_deployment(false, image)) {
-                return false;
-            }
-            if (auto iter = std::ranges::find_if(
-                    m_cur_deployment_opers,
-                    [&](const auto& oper) {
-                        return (action_oper.role == battle::Role::Unknown || oper.role == action_oper.role) &&
-                               oper.name == action_oper.name;
-                    });
-                iter != m_cur_deployment_opers.end() && iter->available) {
-                break;
-            }
-            do_strategy_and_update_image();
-        }
+        return wait_deployable(action, std::move(image));
     }
 
     return true;
+}
+
+bool asst::BattleProcessTask::wait_deployable(const Action& action, cv::Mat image)
+{
+    const auto& action_oper = get_name_from_group(action.role, action.name);
+    if (image.empty()) {
+        image = ctrler()->get_image();
+        check_in_battle(image);
+    }
+    while (!need_exit()) {
+        if (!update_deployment(false, image)) {
+            return false;
+        }
+        if (auto iter = std::ranges::find_if(
+                m_cur_deployment_opers,
+                [&](const auto& oper) {
+                    return (action_oper.role == battle::Role::Unknown || oper.role == action_oper.role) &&
+                           oper.name == action_oper.name;
+                });
+            iter != m_cur_deployment_opers.end() && iter->available) {
+            break;
+        }
+        do_strategic_action(image);
+        image = ctrler()->get_image();
+    }
+
+    return true;
+}
+
+void asst::BattleProcessTask::run_fast_actions()
+{
+    LogTraceFunction;
+
+    const auto& actions = get_combat_data().actions;
+    std::vector<fast::FastActionView> views;
+    std::vector<fast::FastFields> fields;
+    for (const auto& action : actions) {
+        views.emplace_back().fast = action.fast;
+        fields.emplace_back(action.fast);
+    }
+
+    const int64_t started_at = steady_now_ms();
+    for (const auto& range : fast::group_chains(views)) {
+        if (need_exit() || !m_in_battle) {
+            break;
+        }
+        const Action& first = actions.at(range.begin);
+        const bool on_oper = first.type == ActionType::UseSkill || first.type == ActionType::Retreat;
+        // After BulletTime, an action may leave out whom it is for. Only the open panel tells, and a chain closes it.
+        const bool needs_open_panel = m_in_bullet_time && on_oper && first.name.empty() && !first.location;
+        if (needs_open_panel || (!on_oper && first.type != ActionType::Deploy)) {
+            for (size_t i = range.begin; i < range.end && !need_exit() && m_in_battle; ++i) {
+                do_action(actions.at(i), i);
+            }
+        }
+        else {
+            run_fast_chain(range, fields, started_at);
+        }
+    }
+}
+
+void asst::BattleProcessTask::run_fast_chain(
+    fast::ChainRange range,
+    const std::vector<fast::FastFields>& fields,
+    int64_t started_at)
+{
+    LogTraceFunction;
+
+    const auto& actions = get_combat_data().actions;
+    const Action& first = actions.at(range.begin);
+
+    if (!wait_condition(first)) {
+        return;
+    }
+    if (first.pre_delay > 0) {
+        sleep_and_do_strategy(first.pre_delay);
+        if (first.type == ActionType::Deploy) {
+            update_deployment();
+        }
+    }
+    if (first.type == ActionType::UseSkill && !wait_skill_ready(first)) {
+        return;
+    }
+    if (need_exit() || !m_in_battle) {
+        return;
+    }
+
+    FastBattleGame game(*this, range, started_at);
+    std::vector<fast::ActionOutcome> outcomes;
+    {
+        // Runs on exceptions too: the game must not stay paused.
+        struct RunningGuard
+        {
+            FastBattleGame& game;
+
+            ~RunningGuard() { game.leave_running(); }
+        } guard { game };
+
+        outcomes = fast::run_chain(game, range, fields);
+    }
+
+    for (size_t i = range.begin; i < range.end; ++i) {
+        const auto outcome = outcomes.at(i - range.begin);
+        const json::object timing = game.timing(i, outcome);
+        LogInfo << __FUNCTION__ << "| action" << i << timing;
+        if (outcome != fast::ActionOutcome::NotRun) {
+            notify_action(actions.at(i), timing);
+        }
+    }
+
+    // Only the first action of a chain can have a delay.
+    sleep_and_do_strategy(first.post_delay);
+}
+
+bool asst::BattleProcessTask::wait_skill_ready(const Action& action)
+{
+    LogTraceFunction;
+
+    // With an operator selected the map is seen from elsewhere, so the skill icon is not where it is looked for.
+    // Then, and for an operator that is not on the field, the chain itself finds out.
+    const auto location = find_oper_location(action);
+    if (m_in_bullet_time || !location) {
+        return true;
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    while (!need_exit()) {
+        const cv::Mat image = ctrler()->get_image();
+        if (!check_in_battle(image)) {
+            return false;
+        }
+        if (is_skill_ready(*location, image)) {
+            return true;
+        }
+        if (action.timeout_ms >= 0 &&
+            std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(action.timeout_ms)) {
+            LogWarn << __FUNCTION__ << "| skill not ready in time" << action.name << VAR(action.timeout_ms);
+            return true;
+        }
+        std::this_thread::yield();
+    }
+    return false;
+}
+
+std::optional<asst::Point> asst::BattleProcessTask::find_oper_location(const Action& action)
+{
+    if (action.location) {
+        return action.location;
+    }
+    const auto oper = get_name_from_group(action.role, action.name);
+    const auto iter = std::ranges::find_if(m_battlefield_opers, [&](const auto& pair) {
+        return (oper.role == battle::Role::Unknown || pair.first.role == oper.role) && pair.first.name == oper.name;
+    });
+    return iter == m_battlefield_opers.cend() ? std::nullopt : std::make_optional(iter->second);
 }
 
 bool asst::BattleProcessTask::enter_bullet_time(

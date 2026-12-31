@@ -28,6 +28,19 @@
         "minitouchProgramsOrder": ["x86_64", "x86", "arm64-v8a", "armeabi-v7a", "armeabi"],
         "swipeWithPauseRequiredDistance": 20,
         "swipeWithPauseRequiredDistance_Doc": "暂停下干员滑动多远距离后开始按暂停",
+        "fastBattle": {
+            "Doc": "fast_input 作业的触控时长，单位毫秒，在 30 帧下实测",
+            "holdMs": 30,
+            "holdMs_Doc": "点击时按住的时长",
+            "stepGapMs": 34,
+            "stepGapMs_Doc": "一倍速下前进一帧时，取消暂停到再次暂停的间隔",
+            "selectGapMs": 100,
+            "selectGapMs_Doc": "暂停中选中场上干员时，取消暂停到再次暂停的间隔",
+            "dragMs": 150,
+            "dragMs_Doc": "将干员拖动到场上的时长",
+            "resumeRetryMs": 500,
+            "resumeRetryMs_Doc": "点击暂停按钮后画面仍未变化时，再次点击前的等待时长"
+        },
         "penguinReport": {
             "Doc": "企鹅物流汇报: https://penguin-stats.cn/",
             "url": "https://penguin-stats.io/PenguinStats/api/v2/report",

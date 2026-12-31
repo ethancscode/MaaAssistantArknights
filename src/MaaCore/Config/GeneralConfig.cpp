@@ -54,6 +54,14 @@ bool asst::GeneralConfig::parse(const json::value& json)
             m_options.yituliu_report.drop_url = yituliu_opt->get("dropUrl", std::string());
             m_options.yituliu_report.recruit_url = yituliu_opt->get("recruitUrl", std::string());
         }
+        FastBattleConf fast;
+        fast.hold_ms = std::max(options_json.get("fastBattle", "holdMs", FastBattleConf().hold_ms), 1);
+        fast.step_gap_ms = std::max(options_json.get("fastBattle", "stepGapMs", FastBattleConf().step_gap_ms), 1);
+        fast.select_gap_ms = std::max(options_json.get("fastBattle", "selectGapMs", FastBattleConf().select_gap_ms), 1);
+        fast.drag_ms = std::max(options_json.get("fastBattle", "dragMs", FastBattleConf().drag_ms), 1);
+        fast.resume_retry_ms =
+            std::max(options_json.get("fastBattle", "resumeRetryMs", FastBattleConf().resume_retry_ms), 1);
+        m_options.fast_battle = fast;
         m_options.debug.clean_files_freq = options_json.get("debug", "cleanFilesFreq", 50);
         m_options.debug.max_debug_file_num = options_json.get("debug", "maxDebugFileNum", 100);
     }

@@ -29,6 +29,17 @@ struct DebugConf
     int max_debug_file_num = 10;
 };
 
+// Touch timing of strategies with fast_input, in milliseconds. Resource updates may replace config.json, so
+// these defaults must be the working values.
+struct FastBattleConf
+{
+    int hold_ms = 30;
+    int step_gap_ms = 34;
+    int select_gap_ms = 100;
+    int drag_ms = 150;
+    int resume_retry_ms = 500;
+};
+
 struct Options
 {
     static constexpr int BattleStartTimeoutSecondsMin = 10;
@@ -61,6 +72,7 @@ struct Options
     RequestInfo penguin_report; // 企鹅物流汇报：每次到结算界面，汇报掉落数据至企鹅物流 https://penguin-stats.io
     RequestInfo yituliu_report; // 一图流大数据汇报：目前只有公招功能，https://ark.yituliu.cn/survey/maarecruitdata
     DebugConf debug;
+    FastBattleConf fast_battle;
 };
 
 struct AdbCfg
