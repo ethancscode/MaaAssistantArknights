@@ -1,0 +1,39 @@
+# Publishes a finished Release Pipeline build as a test release.
+# Actions artifacts need a GitHub sign-in and can be very slow to download; release files do not.
+# To use it, push a tag named fast-build-<run id of the build>.
+name: Publish Fast Battle Build
+
+on:
+  push:
+    tags:
+      - "fast-build-*"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Publish Fast Battle Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Get the Windows x64 build and check it
+        run: |
+          run_id="${GITHUB_REF_NAME#fast-build-}"
+          [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::the tag must be fast-build-<run id>"; exit 1; }
+          read -r id digest < <(gh api "repos/$GH_REPO/actions/runs/$run_id/artifacts?name=MAA-win-x64" \
+            --jq '.artifacts[0] | "\(.id) \(.digest)"')
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > MAA-win-x64.zip
+          echo "${digest#sha256:}  MAA-win-x64.zip" | sha256sum --check
+          echo "RUN_ID=$run_id" >> "$GITHUB_ENV"
+
+      - name: Create the release
+        run: |
+          gh release create "$GITHUB_REF_NAME" MAA-win-x64.zip --verify-tag --prerelease --latest=false \
+            --title "Unofficial test build $RUN_ID" \
+            --notes "Unofficial test build from a MAA fork, not supported by the MAA team. Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN_ID"
