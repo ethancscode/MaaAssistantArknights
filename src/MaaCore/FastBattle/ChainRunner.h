@@ -1,0 +1,59 @@
+#pragma once
+
+#include <cstddef>
+#include <vector>
+
+#include "FastFields.h"
+
+// Runs a chain of battle actions in one pause, or one by one if that fails.
+// Standard library only, so fast_tests can build it without MaaCore.
+namespace asst::fast
+{
+// The game as the runner sees it. Every index is the action's place in the whole strategy.
+class IChainGame
+{
+public:
+    virtual ~IChainGame() = default;
+
+    virtual bool pause() = 0; // true once the screen shows it is paused
+
+    // True once the screen shows it is running. Also called after pause() returned false, so it must be safe
+    // on a game that is already running: it must never pause it.
+    virtual bool resume() = 0;
+
+    // Called only while paused. Lets the game advance and ends paused. False if that could not be done.
+    virtual bool step(int frames) = 0;
+
+    // Called only while paused: does the screen look like until's picture now?
+    virtual bool matches(const UntilSpec& until) = 0;
+
+    // Called only while paused, right before run_paused(index). False if the action cannot be done now,
+    // for example for lack of DP.
+    virtual bool can_run(size_t index) = 0;
+
+    // Does the action and leaves the game paused. After false the same action goes to run_normal(), so false
+    // must mean it did not take effect, or run_normal() must cope with whatever part of it did.
+    virtual bool run_paused(size_t index) = 0;
+
+    // Does the action the ordinary way, with the game running. The runner carries on whatever it returns.
+    virtual bool run_normal(size_t index) = 0;
+
+    // False once the battle is over, after which the runner calls nothing that touches the game.
+    // Asked both while paused and while running.
+    virtual bool in_battle() = 0;
+
+    virtual bool stop_requested() = 0; // the user pressed Stop
+};
+
+enum class ActionOutcome
+{
+    Chained,  // done in the pause
+    FellBack, // handed to run_normal()
+    NotRun,   // Stop, the battle ended, or the game would not resume
+};
+
+// Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
+// Returns one outcome per action in the range, in order. An empty range touches nothing.
+// The game is left running unless the battle is over or resume() fails.
+std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const std::vector<FastFields>& fields);
+} // namespace asst::fast
