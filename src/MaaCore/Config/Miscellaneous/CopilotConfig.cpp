@@ -292,7 +292,7 @@ std::optional<std::vector<asst::battle::copilot::Action>>
 
     // Callers that do not pass fast_input cannot run it, so they must not accept it.
     if (!fast_input) {
-        if (auto opt = json.find("fast_input"); opt && !(opt->is_boolean() && !opt->as_boolean())) {
+        if (requests_fast_input(json)) {
             LogError << __FUNCTION__ << "| 'fast_input' is not supported here";
             return std::nullopt;
         }
@@ -570,6 +570,12 @@ std::optional<std::vector<asst::battle::copilot::Action>>
     }
 
     return actions_list;
+}
+
+bool asst::CopilotConfig::requests_fast_input(const json::value& json)
+{
+    auto opt = json.find("fast_input");
+    return opt && !(opt->is_boolean() && !opt->as_boolean());
 }
 
 asst::battle::RoleCounts asst::CopilotConfig::parse_role_counts(const json::value& json)

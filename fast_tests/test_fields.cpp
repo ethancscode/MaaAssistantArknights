@@ -148,9 +148,9 @@ static int test_until_values()
     };
 
     const Area bad[] = {
-        { 0, 0, 0, 10 },    { 0, 0, 10, 0 },   { 0, 0, -5, 10 },        { 0, 0, 10, -5 },
-        { -1, 0, 10, 10 },  { 0, -1, 10, 10 }, { 1271, 0, 10, 10 },     { 0, 711, 10, 10 },
-        { 2000, 0, 10, 10 }, { 0, 0, 1281, 1 }, { 1, 0, 2147483647, 1 },
+        { 0, 0, 0, 10 },     { 0, 0, 10, 0 },   { 0, 0, -5, 10 },           { 0, 0, 10, -5 },
+        { -1, 0, 10, 10 },   { 0, -1, 10, 10 }, { 1271, 0, 10, 10 },        { 0, 711, 10, 10 },
+        { 2000, 0, 10, 10 }, { 0, 0, 1281, 1 }, { 1, 0, 2'147'483'647, 1 },
     };
     for (const auto& area : bad) {
         spec = until_spec();
@@ -189,8 +189,8 @@ static int test_base64()
     CHECK(decode_base64("TUFBTQ==") == (Bytes { 'M', 'A', 'A', 'M' }));
     CHECK(decode_base64("") == Bytes {});
 
-    for (const char* text : { "T*FB", "TUF", "TUFBT", "TQ=", "T===", "====", "TQ=A", "TQ==TUFB", "TU-_", "TU B",
-                              "TUFB\n" }) {
+    for (const char* text :
+         { "T*FB", "TUF", "TUFBT", "TQ=", "T===", "====", "TQ=A", "TQ==TUFB", "TU-_", "TU B", "TUFB\n" }) {
         CHECK(!decode_base64(text));
     }
     return 0;
@@ -198,8 +198,13 @@ static int test_base64()
 
 int main()
 {
-    for (auto test : { test_valid, test_chain_rules, test_needs_fast_input, test_advance_and_until,
-                       test_until_values, test_group_chains, test_base64 }) {
+    for (auto test : { test_valid,
+                       test_chain_rules,
+                       test_needs_fast_input,
+                       test_advance_and_until,
+                       test_until_values,
+                       test_group_chains,
+                       test_base64 }) {
         if (int r = test()) {
             return r;
         }

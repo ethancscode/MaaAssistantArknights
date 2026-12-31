@@ -25,7 +25,8 @@ static std::optional<std::string> check_until(const UntilSpec& until)
     return std::nullopt;
 }
 
-static std::optional<std::string> check_action(bool fast_input, const std::vector<FastActionView>& actions, size_t index)
+static std::optional<std::string>
+    check_action(bool fast_input, const std::vector<FastActionView>& actions, size_t index)
 {
     const FastActionView& action = actions[index];
     const FastFields& fast = action.fast;

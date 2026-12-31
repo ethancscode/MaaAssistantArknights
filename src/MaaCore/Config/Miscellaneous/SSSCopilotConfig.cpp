@@ -22,7 +22,7 @@ bool asst::SSSCopilotConfig::parse(const json::value& json)
     clear();
 
     // Stages and their actions are checked by parse_actions.
-    if (auto opt = json.find("fast_input"); opt && !(opt->is_boolean() && !opt->as_boolean())) {
+    if (CopilotConfig::requests_fast_input(json)) {
         LogError << __FUNCTION__ << "| 'fast_input' is not supported in SSS strategies";
         return false;
     }
