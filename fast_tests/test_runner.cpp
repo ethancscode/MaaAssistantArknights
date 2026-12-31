@@ -46,7 +46,8 @@ struct FakeGame : IChainGame
 
     bool resume() override
     {
-        const bool ok = record("resume");
+        // It looks for a battle again, and presses nothing if there is none.
+        const bool ok = record("resume") && !over;
         if (ok) {
             paused = false;
         }
@@ -413,7 +414,7 @@ static int test_battle_ends_while_stepping()
     game.match_on = 100;
     game.end_on = { "step 1", 2 };
     CHECK(run(game, fields) == Outcomes { Chained, NotRun, NotRun });
-    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "matches", "step 1", "matches", "step 1" }));
+    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "matches", "step 1", "matches", "step 1", "resume" }));
 
     fields = plain(2);
     fields[0].advance = 3;
@@ -421,13 +422,41 @@ static int test_battle_ends_while_stepping()
     FakeGame advance;
     advance.end_on = { "step 3" };
     CHECK(run(advance, fields) == Outcomes { NotRun, NotRun });
-    CHECK(saw(advance, { "pause", "step 3" }));
+    CHECK(saw(advance, { "pause", "step 3", "resume" }));
 
     FakeGame failed_step;
     failed_step.end_on = { "step 3" };
     failed_step.fails = { { "step 3" } };
     CHECK(run(failed_step, fields) == Outcomes { NotRun, NotRun });
-    CHECK(saw(failed_step, { "pause", "step 3" }));
+    CHECK(saw(failed_step, { "pause", "step 3", "resume" }));
+    return 0;
+}
+
+// The battle seems to end, but shows again when resume() looks: the rest runs normally.
+static int test_misread_battle_end()
+{
+    struct Misread : FakeGame
+    {
+        bool resume() override
+        {
+            over = false;
+            return FakeGame::resume();
+        }
+    };
+
+    Misread in_action;
+    in_action.end_on = { "paused 1" };
+    in_action.fails = { { "paused 1" } };
+    CHECK(run(in_action, plain(3)) == Outcomes { Chained, FellBack, FellBack });
+    CHECK(
+        saw(in_action,
+            { "pause", "can_run 0", "paused 0", "can_run 1", "paused 1", "resume", "normal 1", "normal 2" }));
+
+    Misread in_fallback;
+    in_fallback.fails = { { "can_run 0" } };
+    in_fallback.end_on = { "normal 0" };
+    CHECK(run(in_fallback, plain(2)) == Outcomes { FellBack, FellBack });
+    CHECK(saw(in_fallback, { "pause", "can_run 0", "resume", "normal 0", "resume", "normal 1" }));
     return 0;
 }
 
@@ -445,7 +474,7 @@ static int test_battle_ends_elsewhere()
             during_pause.fails = { { "pause" } };
         }
         CHECK(run(during_pause, plain(2)) == Outcomes { NotRun, NotRun });
-        CHECK(saw(during_pause, { "pause" }));
+        CHECK(saw(during_pause, { "pause", "resume" }));
     }
 
     // The picture matches, but the battle ended while it was being compared.
@@ -454,29 +483,29 @@ static int test_battle_ends_elsewhere()
     FakeGame on_match;
     on_match.end_on = { "matches" };
     CHECK(run(on_match, until) == Outcomes { NotRun });
-    CHECK(saw(on_match, { "pause", "matches" }));
+    CHECK(saw(on_match, { "pause", "matches", "resume" }));
 
     FakeGame after_action;
     after_action.end_on = { "paused 0" };
     CHECK(run(after_action, plain(2)) == Outcomes { Chained, NotRun });
-    CHECK(saw(after_action, { "pause", "can_run 0", "paused 0" }));
+    CHECK(saw(after_action, { "pause", "can_run 0", "paused 0", "resume" }));
 
     FakeGame after_last;
     after_last.end_on = { "paused 0" };
     CHECK(run(after_last, plain(1)) == Outcomes { Chained });
-    CHECK(saw(after_last, { "pause", "can_run 0", "paused 0" }));
+    CHECK(saw(after_last, { "pause", "can_run 0", "paused 0", "resume" }));
 
     FakeGame refused;
     refused.end_on = { "can_run 0" };
     refused.fails = { { "can_run 0" } };
     CHECK(run(refused, plain(2)) == Outcomes { NotRun, NotRun });
-    CHECK(saw(refused, { "pause", "can_run 0" }));
+    CHECK(saw(refused, { "pause", "can_run 0", "resume" }));
 
     FakeGame failed_action;
     failed_action.end_on = { "paused 0" };
     failed_action.fails = { { "paused 0" } };
     CHECK(run(failed_action, plain(2)) == Outcomes { NotRun, NotRun });
-    CHECK(saw(failed_action, { "pause", "can_run 0", "paused 0" }));
+    CHECK(saw(failed_action, { "pause", "can_run 0", "paused 0", "resume" }));
 
     FakeGame during_resume;
     during_resume.fails = { { "can_run 0" } };
@@ -488,18 +517,18 @@ static int test_battle_ends_elsewhere()
     during_fallback.fails = { { "can_run 0" } };
     during_fallback.end_on = { "normal 0" };
     CHECK(run(during_fallback, plain(3)) == Outcomes { FellBack, NotRun, NotRun });
-    CHECK(saw(during_fallback, { "pause", "can_run 0", "resume", "normal 0" }));
+    CHECK(saw(during_fallback, { "pause", "can_run 0", "resume", "normal 0", "resume" }));
     return 0;
 }
 
-// Battle end wins over Stop: not even resume is pressed.
+// Battle end wins over Stop: the action after it is not run either.
 static int test_battle_end_and_stop_together()
 {
     FakeGame game;
     game.stop_on = { "paused 0" };
     game.end_on = { "paused 0" };
     CHECK(run(game, plain(2)) == Outcomes { Chained, NotRun });
-    CHECK(saw(game, { "pause", "can_run 0", "paused 0" }));
+    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "resume" }));
     return 0;
 }
 
@@ -553,6 +582,7 @@ int main()
                        test_stop_during_fallback,
                        test_battle_ends_while_stepping,
                        test_battle_ends_elsewhere,
+                       test_misread_battle_end,
                        test_battle_end_and_stop_together,
                        test_always_resumes,
                        test_outcome_names }) {

@@ -20,6 +20,8 @@ public:
     // True once the screen shows it is running. Also called after pause() returned false, so it must be safe
     // on a game that is already running: it must never pause it. After false nothing else is run, because actions run
     // on a paused game would wait for ever.
+    // Also called when in_battle() is false, which can be a misread screenshot: it looks for a while, and if the
+    // battle still shows, resumes the game and makes in_battle() true again. If not, it presses nothing.
     virtual bool resume() = 0;
 
     // Called only while paused. Lets the game advance and ends paused. False if that could not be done.
@@ -39,7 +41,7 @@ public:
     // Does the action the ordinary way, with the game running. The runner carries on whatever it returns.
     virtual bool run_normal(size_t index) = 0;
 
-    // False once the battle is over, after which the runner calls nothing that touches the game.
+    // False if the last look showed no battle. Then the runner calls nothing but resume().
     // Asked both while paused and while running.
     virtual bool in_battle() = 0;
 
@@ -57,6 +59,9 @@ enum class ActionOutcome
 };
 
 const char* outcome_name(ActionOutcome outcome);
+
+// Whether to run more actions. If the battle does not show, this looks again, and resumes the game if it does.
+bool battle_goes_on(IChainGame& game);
 
 // Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
 // Returns one outcome per action in the range, in order. An empty range touches nothing.

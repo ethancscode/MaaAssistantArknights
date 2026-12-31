@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "../src/MaaCore/FastBattle/ChainRunner.h"
 #include "../src/MaaCore/FastBattle/PauseControl.h"
 #include "check.h"
 
@@ -46,6 +47,9 @@ struct Setup
     int64_t end_at = Never;       // of the battle
     int64_t broken_from = Never;
     Looks broken = Looks::Fail;
+    int64_t slow_look_at = Never; // the first look from here on takes 9 s and fails, as in a reconnect cut by Stop
+    int64_t misread_at = Never;   // from here on, screenshots do not look like a battle,
+    int misread = 0;              // so many of them
 };
 
 // The game, the time and the connection. Checks every tap.
@@ -65,6 +69,9 @@ struct SimGame : IPauseScreen
         m_states = { { -1'000'000, State { .paused = !s.start.paused } }, { 0, s.start } };
     }
 
+    // The start state shows already.
+    void settle() { m_states = { { -1'000'000, setup.start } }; }
+
     const State& state() const { return m_states.back().second; }
 
     void change(const State& state) { m_states.emplace_back(now, state); }
@@ -72,19 +79,23 @@ struct SimGame : IPauseScreen
     std::optional<PauseView> look() override
     {
         ++looks;
-        const int64_t began = now;
         m_blind = now >= setup.broken_from;
         if (m_blind) {
             now += setup.broken == Looks::Hang ? 3000 : 16;
             return std::nullopt;
         }
-        now += setup.look_ms;
-        const int64_t shown = setup.early ? began + 1 : now;
-        if (shown >= setup.end_at) {
-            now += setup.look_ms; // the end of the battle takes two screenshots to believe
+        if (now >= setup.slow_look_at) {
+            setup.slow_look_at = Never;
+            now += 9000;
+            return std::nullopt;
+        }
+        // The end of the battle takes two screenshots to believe.
+        int64_t shown = 0;
+        if (!shows_battle(shown) && !shows_battle(shown)) {
             m_over = true;
             return std::nullopt;
         }
+        m_over = false;
         const State seen = state_at(shown - setup.lag_ms);
         PauseView view;
         view.wheel = seen.wheel && shown >= setup.covered_until;
@@ -147,7 +158,26 @@ struct SimGame : IPauseScreen
 
     bool connection_lost() override { return now >= setup.broken_from && now < setup.stop_at; }
 
+    // Ordinary code believes one screenshot.
+    bool look_once()
+    {
+        int64_t shown = 0;
+        m_over = !shows_battle(shown);
+        return !m_over;
+    }
+
 private:
+    bool shows_battle(int64_t& shown)
+    {
+        shown = setup.early ? now + 1 : now + setup.look_ms;
+        now += setup.look_ms;
+        if (shown >= setup.misread_at && setup.misread > 0) {
+            --setup.misread;
+            return false;
+        }
+        return shown < setup.end_at;
+    }
+
     State state_at(int64_t time) const
     {
         for (auto iter = m_states.rbegin(); iter != m_states.rend(); ++iter) {
@@ -427,6 +457,206 @@ static int test_clear()
     return 0;
 }
 
+// A whole strategy of one chain: the real runner and cleanup, with ordinary code after them that believes one
+// screenshot, as MAA's does.
+struct ChainGame : IChainGame
+{
+    SimGame& game;
+    PauseControl& control;
+    std::vector<int> done;
+    int fails_paused = -1; // this action cannot be done in the pause
+
+    ChainGame(SimGame& g, PauseControl& c, size_t count) :
+        game(g),
+        control(c),
+        done(count)
+    {
+    }
+
+    bool pause() override { return control.pause() && control.clear(); }
+
+    bool resume() override
+    {
+        const bool running = control.resume();
+        m_lost = m_lost || (!running && game.in_battle());
+        return running;
+    }
+
+    bool step(int) override
+    {
+        control.pressed_in_pairs(true);
+        return control.pause();
+    }
+
+    bool matches(const UntilSpec&) override { return true; }
+
+    bool can_run(size_t index) override { return control.clear() && static_cast<int>(index) != fails_paused; }
+
+    bool run_paused(size_t index) override
+    {
+        ++done[index];
+        control.touched();
+        const bool seen = game.look().has_value();
+        if (seen) {
+            control.result_seen();
+        }
+        return seen;
+    }
+
+    bool run_normal(size_t index) override
+    {
+        if (game.state().paused && game.wrong.empty()) {
+            game.wrong = "ordinary action on a paused game";
+        }
+        if (done[index] == 0) {
+            ++done[index];
+            // It pauses, looks, and forgets the pause if that does not show a battle.
+            State paused = game.state();
+            paused.paused = true;
+            game.change(paused);
+            if (game.look_once() && !game.stop_requested()) {
+                paused.paused = false;
+                game.change(paused);
+            }
+        }
+        control.pressed_elsewhere();
+        return true;
+    }
+
+    bool in_battle() override { return game.in_battle(); }
+
+    bool stop_requested() override { return game.stop_requested(); }
+
+    bool lost_control() override { return m_lost || game.connection_lost(); }
+
+private:
+    bool m_lost = false;
+};
+
+static int run_strategy(const Setup& setup, int fails_paused, int advance)
+{
+    SimGame game(setup);
+    game.settle();
+    PauseControl control(game, Retry);
+    ChainGame chain(game, control, 3);
+    chain.fails_paused = fails_paused;
+    std::vector<FastFields> fields(3);
+    fields[1].advance = advance;
+    ++runs;
+
+    const auto outcomes = run_chain(chain, { 0, 3 }, fields);
+    battle_goes_on(chain); // as after every range
+    const bool working = setup.broken_from == Never;
+    const bool ended = game.now >= setup.end_at;
+    const bool stopped = game.stop_requested();
+    if (working && !ended && !stopped) {
+        CHECK(std::ranges::count(chain.done, 1) == 3);
+        CHECK(std::ranges::count(outcomes, ActionOutcome::NotRun) == 0);
+        CHECK(!game.state().paused);
+    }
+    // The wait for the battle's end.
+    while (!game.stop_requested() && game.now < 100'000 && working && game.look_once()) {
+    }
+    control.leave();
+
+    if (!game.wrong.empty()) {
+        std::cerr << game.wrong << '\n';
+    }
+    CHECK(game.wrong.empty());
+    if (working && game.now < setup.end_at) {
+        CHECK(game.state().clean());
+    }
+    if (setup.stop_at != Never && setup.slow_look_at == Never) {
+        CHECK(game.now - setup.stop_at <= WorkingLimitMs);
+    }
+    return 0;
+}
+
+static int test_whole_strategy()
+{
+    Setup setup;
+    const int before = runs;
+    for (int look_ms : { 50, 300, 1000, 1500 }) {
+        setup.look_ms = look_ms;
+        for (int variant = 0; variant < 2 * 2 * 4 * 2; ++variant) {
+            setup.early = variant % 2;
+            setup.lag_ms = variant / 2 % 2 * 300;
+            const int fails_paused = variant / 4 % 4 - 1;
+            const int advance = variant / 16;
+            for (int64_t at = 0; at <= 24 * look_ms; at += look_ms / 2) {
+                std::vector<Setup> cases;
+                for (int64_t stop_at : { Never, at + 700, int64_t { 5000 } }) {
+                    setup.stop_at = stop_at;
+                    for (int misread : { 1, 2, 3, 5 }) {
+                        cases.push_back(setup);
+                        cases.back().misread_at = at;
+                        cases.back().misread = misread;
+                    }
+                    cases.push_back(setup);
+                    cases.back().end_at = at;
+                    cases.push_back(setup);
+                    cases.back().broken_from = at;
+                }
+                setup.stop_at = at + 8000;
+                cases.push_back(setup);
+                cases.back().slow_look_at = at;
+                for (const Setup& one : cases) {
+                    if (run_strategy(one, fails_paused, advance)) {
+                        std::cerr << "  look " << one.look_ms << " early " << one.early << " lag " << one.lag_ms
+                                  << " fails " << fails_paused << " advance " << advance << " misread " << one.misread
+                                  << " at " << one.misread_at << " end " << one.end_at << " broken " << one.broken_from
+                                  << " slow " << one.slow_look_at << " stop " << one.stop_at << '\n';
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    std::cout << runs - before << " whole strategies\n";
+    return 0;
+}
+
+// Two misread screenshots while paused.
+static int test_misread_end()
+{
+    for (int misread : { 1, 2, 3, 5 }) {
+        SimGame game({ .start = {}, .misread_at = 400, .misread = misread });
+        PauseControl control(game, Retry);
+        ChainGame chain(game, control, 3);
+        const auto outcomes = run_chain(chain, { 0, 3 }, std::vector<FastFields>(3));
+        CHECK(std::ranges::count(outcomes, ActionOutcome::NotRun) == 0);
+        CHECK(std::ranges::count(chain.done, 1) == 3);
+        CHECK(game.in_battle() && game.state().clean() && game.wrong.empty());
+    }
+    return 0;
+}
+
+// The way out began before Stop, and Stop cuts its long look short.
+static int test_stop_cuts_a_look()
+{
+    SimGame game({ .start = { .paused = true }, .stop_at = 8000, .slow_look_at = 0 });
+    CHECK(PauseControl(game, Retry).leave() && game.state().clean() && game.wrong.empty());
+
+    // It comes during the last of the 120 tries before Stop.
+    SimGame last({ .start = { .paused = true }, .look_ms = 1000, .covered_until = 121'000, .stop_at = 119'500 });
+    CHECK(PauseControl(last, Retry).leave() && last.state().clean() && last.wrong.empty());
+    return 0;
+}
+
+// One tap of a pair was missed, so the game runs, and then nothing can be seen.
+static int test_missed_half_of_a_pair()
+{
+    SimGame game({ .start = { .paused = true } });
+    PauseControl control(game, Retry);
+    CHECK(control.pause());
+    game.change({});
+    control.pressed_in_pairs(true);
+    game.setup.broken_from = game.now;
+    game.setup.stop_at = game.now;
+    CHECK(!control.resume() && game.taps == 0 && !game.state().paused);
+    return 0;
+}
+
 int main()
 {
     int failed = 0;
@@ -436,6 +666,10 @@ int main()
                        test_stop_while_trying,
                        test_no_speed_button,
                        test_clear,
+                       test_misread_end,
+                       test_stop_cuts_a_look,
+                       test_missed_half_of_a_pair,
+                       test_whole_strategy,
                        test_sweep }) {
         failed += test() != 0;
     }

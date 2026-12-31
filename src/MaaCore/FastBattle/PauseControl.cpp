@@ -11,6 +11,10 @@ static constexpr int AfterStopTries = 20; // the longest way out with one missed
 // For all failing looks together, after Stop. One can take 3 s.
 static constexpr int FailedLimitMs = 5000;
 
+// The battle is over once this many looks in a row, over at least this time, show none.
+static constexpr int EndLooks = 3;
+static constexpr int EndMs = 1500;
+
 // Operator, card, one that missed, and one to spare. After that the speed button, which shows whether something is
 // selected, is taken to be missing on this stage.
 static constexpr int MaxDeselects = 4;
@@ -34,7 +38,7 @@ bool PauseControl::clear()
 bool PauseControl::resume()
 {
     const bool running = reach(Goal::Running);
-    // The end of a battle can be seen by mistake, so leave() is to look again.
+    // The battle can show again even after its end was confirmed, so then leave() is to look once more.
     if (m_stopped && m_screen.in_battle()) {
         m_after_stop = running;
     }
@@ -65,6 +69,7 @@ void PauseControl::pressed_in_pairs(bool sent)
         pressed_elsewhere();
         return;
     }
+    m_known_paused = false; // one of the taps can have been missed
     m_pressed_at = m_screen.now_ms();
 }
 
@@ -131,6 +136,8 @@ bool PauseControl::reach(Goal goal)
     int64_t try_began = m_screen.now_ms();
     int64_t failed_ms = 0;
     std::optional<int64_t> failing_since;
+    int end_looks = 0;
+    int64_t end_since = 0;
 
     RestCheck rest;
     std::optional<PauseView> previous;
@@ -149,17 +156,32 @@ bool PauseControl::reach(Goal goal)
                 try_began = m_screen.now_ms();
                 failed_ms = 0;
                 failing_since.reset();
+                end_looks = 0;
             }
         }
 
         const int64_t looked_at = m_screen.now_ms();
         const std::optional<PauseView> view = m_screen.look();
         const int64_t now = m_screen.now_ms();
-        if (!m_screen.in_battle()) {
-            return false;
+        // Stop makes looks fail that would have worked, and nothing may be given up before a try after it.
+        const bool just_stopped = !m_stopped && m_screen.stop_requested();
+        if (!view && just_stopped) {
+            continue;
         }
 
-        if (!view) {
+        if (!m_screen.in_battle()) {
+            if (goal != Goal::Running || (!m_stopped && m_screen.connection_lost())) {
+                return false;
+            }
+            if (end_looks++ == 0) {
+                end_since = looked_at;
+            }
+            if (end_looks >= EndLooks && now - end_since >= EndMs) {
+                return false;
+            }
+        }
+        else if (!view) {
+            end_looks = 0;
             failed_ms += now - looked_at;
             if (!failing_since) {
                 failing_since = looked_at;
@@ -178,6 +200,7 @@ bool PauseControl::reach(Goal goal)
             }
         }
         else {
+            end_looks = 0;
             failing_since.reset();
             saw(*view);
             if (view != previous) {
@@ -228,7 +251,7 @@ bool PauseControl::reach(Goal goal)
 
         if (now - try_began >= m_retry_ms) {
             try_began = now;
-            if (++tries >= max_tries) {
+            if (++tries >= max_tries && !just_stopped) {
                 return false;
             }
         }

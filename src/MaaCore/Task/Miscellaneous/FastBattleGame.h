@@ -37,6 +37,10 @@ public:
     // Call before run_chain(). The chain's trigger is taken to be now.
     void begin_chain(fast::ChainRange range);
 
+    // Call after ordinary code, which can leave a card selected or, if Stop or a misread screenshot ends it, the game
+    // paused.
+    void ordinary_code_ran();
+
     virtual bool pause() override;
     virtual bool resume() override;
     virtual bool step(int frames) override;

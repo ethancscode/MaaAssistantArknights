@@ -7,7 +7,7 @@ enum class InPause
 {
     Done,
     Failed, // it and the rest of the chain are to run normally
-    Quit,   // the battle ended or Stop was pressed
+    Quit,   // the battle seems to have ended, or Stop was pressed
 };
 
 static bool must_quit(IChainGame& game)
@@ -61,6 +61,15 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
     return game.can_run(index) && game.run_paused(index) ? InPause::Done : InPause::Failed;
 }
 
+bool battle_goes_on(IChainGame& game)
+{
+    if (game.stop_requested() || game.lost_control()) {
+        return false;
+    }
+    // Resuming takes time, so Stop may have been pressed since the check above.
+    return game.in_battle() || (game.resume() && !must_quit(game));
+}
+
 const char* outcome_name(ActionOutcome outcome)
 {
     switch (outcome) {
@@ -91,14 +100,11 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
         }
     }
 
-    // Every way out of the pause comes through here. A finished battle gets no more presses.
-    if (!game.in_battle()) {
+    // Every way out of the pause comes through here. If the end of the battle was misread, the rest runs normally.
+    if (!game.resume()) {
         return outcomes;
     }
-    if (!game.resume() || result != InPause::Failed) {
-        return outcomes;
-    }
-    for (; index < range.end && !must_quit(game); ++index) {
+    for (; index < range.end && battle_goes_on(game); ++index) {
         game.run_normal(index);
         outcomes[index - range.begin] = ActionOutcome::FellBack;
     }

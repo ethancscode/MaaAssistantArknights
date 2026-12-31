@@ -57,6 +57,8 @@ public:
     bool clear();
 
     // Clears, then resumes. True once the screen shows a running game. Goes on after Stop.
+    // Believes the end of the battle only after looking for a while, so call it when in_battle() turns false: false
+    // then means that the battle is over, and nothing was pressed.
     // If looks fail, it taps once if the game is known to be paused and the button was not last seen covered.
     bool resume();
 
@@ -67,7 +69,8 @@ public:
     // Forgets every touch and what was known, for a new chain.
     void forget();
 
-    // Tell it about every other touch sequence that presses the pause button, always an even number of times.
+    // Tell it about every other touch sequence that presses the pause button, always an even number of times. Whether
+    // the game is paused is then not known until the next look.
     void pressed_in_pairs(bool sent);
     // Tell it when other code may have pressed anything.
     void pressed_elsewhere();

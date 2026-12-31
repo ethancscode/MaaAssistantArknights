@@ -75,7 +75,7 @@ asst::FastBattleGame::FastBattleGame(BattleProcessTask& task) :
 asst::FastBattleGame::~FastBattleGame()
 {
     try {
-        // Ordinary code may have deployed or selected a card since the chain read them.
+        // Stop can end ordinary code anywhere, also between a new reading of the cards and ordinary_code_ran().
         m_cards = card_positions(m_task.m_cur_deployment_opers);
         if (!m_pause.leave() && in_battle()) {
             LogError << __FUNCTION__ << "| gave up, the game may still be paused";
@@ -101,6 +101,12 @@ void asst::FastBattleGame::begin_chain(fast::ChainRange range)
     m_cards = card_positions(m_task.m_cur_deployment_opers);
     m_usable_card.reset();
     m_selected_card.reset();
+}
+
+void asst::FastBattleGame::ordinary_code_ran()
+{
+    m_pause.pressed_elsewhere();
+    m_cards = card_positions(m_task.m_cur_deployment_opers);
 }
 
 // ———————————————— screen ————————————————
@@ -604,12 +610,24 @@ bool asst::FastBattleGame::run_normal(size_t index)
     case Earlier::NotDone:
         report = {};
         done = action.type != ActionType::Deploy || m_task.wait_deployable(action, cv::Mat());
+        while (!done && !in_battle()) {
+            // One misread screenshot ends the wait.
+            ordinary_code_ran();
+            if (!fast::battle_goes_on(*this)) {
+                break;
+            }
+            done = m_task.wait_deployable(action, cv::Mat());
+        }
         if (done && in_battle() && !stop_requested()) {
             note_input(report);
             done = m_task.perform_action(action, index);
         }
         break;
     }
+    if (!done) {
+        LogWarn << __FUNCTION__ << "| the action was not done" << index;
+    }
+    ordinary_code_ran();
     return done;
 }
 

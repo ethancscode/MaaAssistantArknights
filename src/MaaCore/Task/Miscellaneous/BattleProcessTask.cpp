@@ -623,20 +623,24 @@ void asst::BattleProcessTask::run_fast_actions(FastBattleGame& game)
 
     game.start_timing();
     for (const auto& range : fast::group_chains(views)) {
-        if (need_exit() || !m_in_battle || game.lost_control()) {
-            break;
-        }
         const Action& first = actions.at(range.begin);
         const bool on_oper = first.type == ActionType::UseSkill || first.type == ActionType::Retreat;
         // After BulletTime, an action may leave out whom it is for. Only the open panel tells, and a chain closes it.
         const bool needs_open_panel = m_in_bullet_time && on_oper && first.name.empty() && !first.location;
         if (needs_open_panel || (!on_oper && first.type != ActionType::Deploy)) {
-            for (size_t i = range.begin; i < range.end && !need_exit() && m_in_battle; ++i) {
-                do_action(actions.at(i), i);
+            for (size_t i = range.begin; i < range.end && fast::battle_goes_on(game); ++i) {
+                if (!do_action(actions.at(i), i)) {
+                    LogWarn << __FUNCTION__ << "| the action was not done" << i;
+                }
+                game.ordinary_code_ran();
             }
         }
         else {
             run_fast_chain(game, range, fields);
+        }
+        // After the last one too: waiting for the battle's end does not resume a paused game.
+        if (!fast::battle_goes_on(game)) {
+            break;
         }
     }
 }
@@ -651,8 +655,16 @@ void asst::BattleProcessTask::run_fast_chain(
     const auto& actions = get_combat_data().actions;
     const Action& first = actions.at(range.begin);
 
-    if (!wait_condition(first)) {
-        return;
+    while (!wait_condition(first)) {
+        if (m_in_battle) {
+            LogWarn << __FUNCTION__ << "| the wait failed, the chain is not run" << range.begin;
+            return;
+        }
+        // One misread screenshot ends the wait.
+        game.ordinary_code_ran();
+        if (!fast::battle_goes_on(game)) {
+            return;
+        }
     }
     if (first.pre_delay > 0) {
         sleep_and_do_strategy(first.pre_delay);
@@ -660,10 +672,11 @@ void asst::BattleProcessTask::run_fast_chain(
             update_deployment();
         }
     }
-    if (first.type == ActionType::UseSkill && !wait_skill_ready(first)) {
-        return;
+    if (first.type == ActionType::UseSkill) {
+        wait_skill_ready(first);
     }
-    if (need_exit() || !m_in_battle) {
+    game.ordinary_code_ran();
+    if (!fast::battle_goes_on(game)) {
         return;
     }
 
@@ -684,6 +697,7 @@ void asst::BattleProcessTask::run_fast_chain(
     }
     // Only the first action of a chain can have a delay.
     sleep_and_do_strategy(first.post_delay);
+    game.ordinary_code_ran();
 }
 
 bool asst::BattleProcessTask::wait_skill_ready(const Action& action)
