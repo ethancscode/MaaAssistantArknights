@@ -160,7 +160,7 @@ private:
 
     Screen m_seen;                            // the last look of m_pause
     cv::Mat m_kept;                           // an earlier one, to compare
-    cv::Mat m_clean;                          // the last one with nothing selected
+    cv::Mat m_clean;                          // the last with nothing selected; empty if what is selected is not known
     std::vector<fast::Pos> m_cards;           // every card, as last seen with nothing selected
     std::optional<fast::Pos> m_usable_card;   // one that can be selected
     std::optional<fast::Pos> m_selected_card; // the card selected by select_card()
