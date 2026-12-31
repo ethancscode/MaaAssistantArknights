@@ -251,13 +251,26 @@ def check_area(area):
         raise ProbeError(f"the area {tuple(area)} is not inside {SCREEN_W}x{SCREEN_H}")
 
 
+def has_contrast(rgba):
+    """The same rule as has_contrast in FastFields.cpp, which says why."""
+    count = len(rgba) // 4
+    spread = 0
+    for channel in (rgba[0::4], rgba[1::4], rgba[2::4]):
+        spread += count * sum(v * v for v in channel) - sum(channel) ** 2
+    return spread >= 3 * count * count
+
+
 def until_block(image, area):
     """The strategy field that waits until the area looks as it does in this image."""
     check_area(area)
     if (image.width, image.height) != (SCREEN_W, SCREEN_H):
         raise ProbeError(f"the screen is {image.width}x{image.height}, "
                          f"but coordinates in a strategy need {SCREEN_W}x{SCREEN_H}")
-    png = png_bytes(Image(area[2], area[3], crop(image, area)))
+    pixels = crop(image, area)
+    if not has_contrast(pixels):
+        raise ProbeError("the area is almost a single colour, which MAA cannot compare; "
+                         "choose one with more detail")
+    png = png_bytes(Image(area[2], area[3], pixels))
     return {"until": {"image": base64.b64encode(png).decode(), "rect": list(area),
                       "threshold": UNTIL_THRESHOLD, "max_frames": UNTIL_MAX_FRAMES}}
 

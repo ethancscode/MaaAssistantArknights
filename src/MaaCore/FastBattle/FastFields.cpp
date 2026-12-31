@@ -5,6 +5,26 @@ namespace asst::fast
 static constexpr int ScreenWidth = 1280;
 static constexpr int ScreenHeight = 720;
 
+// The standard deviation, over all channels, is at least one brightness level. The comparison subtracts each channel's
+// mean and divides by what is left: with nothing left it takes the picture to fit everywhere, and with less than this
+// it compares only noise and rounding errors. until_block in tools/fast_battle/probe.py has the same rule.
+static bool has_contrast(const std::vector<uint8_t>& pixels)
+{
+    const uint64_t count = pixels.size() / 3;
+    uint64_t spread = 0; // count * count times the sum of the three variances
+    for (size_t channel = 0; channel < 3; ++channel) {
+        uint64_t sum = 0;
+        uint64_t squares = 0;
+        for (size_t i = channel; i < pixels.size(); i += 3) {
+            const uint64_t value = pixels[i];
+            sum += value;
+            squares += value * value;
+        }
+        spread += count * squares - sum * sum;
+    }
+    return spread >= 3 * count * count;
+}
+
 static std::optional<std::string> check_until(const UntilSpec& until)
 {
     // Compared by subtraction so that huge values cannot overflow.
@@ -14,6 +34,9 @@ static std::optional<std::string> check_until(const UntilSpec& until)
     }
     if (until.pixels.size() != static_cast<size_t>(until.w) * until.h * 3) {
         return "until.image must be exactly as large as until.rect";
+    }
+    if (!has_contrast(until.pixels)) {
+        return "until.image is almost a single colour, which cannot be compared";
     }
     // Written this way round so that NaN is refused too.
     if (!(until.threshold >= 0.0 && until.threshold <= 1.0)) {

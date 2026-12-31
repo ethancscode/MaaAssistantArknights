@@ -20,6 +20,16 @@ static std::vector<FastActionView> views(std::initializer_list<bool> chains)
     return result;
 }
 
+// count pixels, alternately of two greys.
+static std::vector<uint8_t> two_greys(size_t count, uint8_t first, uint8_t second)
+{
+    std::vector<uint8_t> pixels;
+    for (size_t i = 0; i < count; ++i) {
+        pixels.insert(pixels.end(), 3, i % 2 ? second : first);
+    }
+    return pixels;
+}
+
 static UntilSpec until_spec()
 {
     UntilSpec spec;
@@ -27,7 +37,7 @@ static UntilSpec until_spec()
     spec.y = 20;
     spec.w = 30;
     spec.h = 40;
-    spec.pixels.resize(30 * 40 * 3);
+    spec.pixels = two_greys(30 * 40, 100, 102);
     return spec;
 }
 
@@ -169,8 +179,54 @@ static int test_until_values()
     spec.y = 0;
     spec.w = 1280;
     spec.h = 720;
-    spec.pixels.resize(1280 * 720 * 3);
+    spec.pixels = two_greys(1280 * 720, 0, 255);
     CHECK(!validate_until(spec));
+    return 0;
+}
+
+// The comparison takes such a picture to fit everywhere, or compares only noise. Keep in step with test_probe.py.
+static int test_until_needs_contrast()
+{
+    const auto refused = [](const UntilSpec& spec) {
+        const auto error = validate_until(spec);
+        return fails_at(error, 1) && error->find("single colour") != std::string::npos;
+    };
+
+    UntilSpec spec = until_spec();
+    for (uint8_t grey : { 0, 100, 255 }) {
+        spec.pixels = two_greys(30 * 40, grey, grey);
+        CHECK(refused(spec));
+    }
+    spec.pixels = two_greys(30 * 40, 100, 101);
+    CHECK(refused(spec));
+    spec.pixels = two_greys(30 * 40, 100, 102);
+    CHECK(!validate_until(spec));
+
+    // One colour, though the channels differ from each other.
+    for (size_t i = 0; i < spec.pixels.size(); ++i) {
+        spec.pixels[i] = std::vector<uint8_t> { 10, 200, 60 }[i % 3];
+    }
+    CHECK(refused(spec));
+    spec.pixels[0] = 14;
+    CHECK(refused(spec));
+    // Contrast in one channel is enough.
+    for (size_t i = 0; i < spec.pixels.size(); i += 6) {
+        spec.pixels[i] = 14;
+    }
+    CHECK(!validate_until(spec));
+
+    spec.w = 1;
+    spec.h = 1;
+    spec.pixels = { 1, 2, 3 };
+    CHECK(refused(spec));
+
+    spec = until_spec();
+    spec.x = 0;
+    spec.y = 0;
+    spec.w = 1280;
+    spec.h = 720;
+    spec.pixels.assign(1280 * 720 * 3, 255);
+    CHECK(refused(spec));
     return 0;
 }
 
@@ -207,6 +263,7 @@ int main()
                        test_needs_fast_input,
                        test_advance_and_until,
                        test_until_values,
+                       test_until_needs_contrast,
                        test_group_chains,
                        test_base64 }) {
         if (int r = test()) {

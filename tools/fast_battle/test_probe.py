@@ -216,8 +216,8 @@ def decode_png(png):
 
 class Capturing(unittest.TestCase):
     def screen(self, paused=True, selected="card"):
-        img = image(1280, 720, (60, 60, 60))
-        data = bytearray(img.rgba)
+        # alternating columns, so that every area has some contrast
+        data = bytearray(bytes((60, 60, 60, 255, 70, 70, 70, 255)) * (640 * 720))
 
         def white(x, y, w):
             data[(y * 1280 + x) * 4:(y * 1280 + x + w) * 4] = bytes((245, 245, 245, 255)) * w
@@ -274,6 +274,24 @@ class Capturing(unittest.TestCase):
                 self.assertEqual((code, out, calls), (1, "", 0))
                 self.assertIn("1280x720", err)
         self.assertEqual(self.run_capture(self.screen(), 1275, 715, 5, 5)[0], 0)
+
+    def test_refuses_areas_without_contrast(self):
+        # The same rule as in the core: keep in step with test_fields.cpp.
+        def two(first, second):
+            return bytes((*first, 255, *second, 255)) * (640 * 720)
+
+        flat = (10, 200, 60)
+        for first, second, fine in (
+                (flat, flat, False),
+                ((100, 100, 100), (101, 101, 101), False),
+                ((100, 100, 100), (102, 102, 102), True),
+                (flat, (14, 200, 60), True)):
+            with self.subTest(first=first, second=second):
+                img = probe.Image(1280, 720, two(first, second))
+                code, out, err, _ = self.run_capture(img, 40, 30, 30, 40)
+                self.assertEqual((code, bool(out)), (0, True) if fine else (1, False))
+                self.assertEqual("single colour" in err, not fine)
+        self.assertEqual(self.run_capture(self.screen(), 40, 30, 1, 1)[0], 1)
 
     def test_refuses_another_resolution(self):
         code, out, err, _ = self.run_capture(image(1920, 1080), 0, 0, 5, 5)
