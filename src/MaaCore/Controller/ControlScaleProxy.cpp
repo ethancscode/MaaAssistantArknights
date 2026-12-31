@@ -166,10 +166,16 @@ bool asst::ControlScaleProxy::inject_input_event(InputEvent event)
 
 bool asst::ControlScaleProxy::run_touch_steps(std::vector<fast::TouchStep> steps)
 {
+    int total_wait_ms = 0;
     for (auto& step : steps) {
+        if (step.type == fast::TouchStep::Type::Wait) {
+            total_wait_ms += step.ms;
+        }
         step.pos.x = static_cast<int>(step.pos.x * m_control_scale);
         step.pos.y = static_cast<int>(step.pos.y * m_control_scale);
     }
+
+    LogTrace << __FUNCTION__ << "steps" << steps.size() << VAR(total_wait_ms);
 
     return m_controller->run_touch_steps(steps);
 }

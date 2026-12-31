@@ -91,15 +91,24 @@ static int test_select_step()
     CHECK(taps[1].at - taps[0].at == 50);
     CHECK(taps[2].at - taps[1].at == 50);
 
-    // A hold longer than a third of the gap is cut; the odd millisecond goes to either side.
+    // A hold longer than a third of the gap is cut.
     taps = releases(select_step(Pause, Target, 50, 30));
     CHECK(taps.size() == 3);
     CHECK(taps[0].held == 16 && taps[1].held == 16 && taps[2].held == 16);
     CHECK(taps[2].at - taps[0].at == 50);
     const int before = taps[1].at - taps[0].at - taps[1].held;
     const int after = taps[2].at - taps[1].at - taps[2].held;
-    CHECK(before + after == 18);
-    CHECK(before - after >= -1 && before - after <= 1);
+    CHECK(before == 9 && after == 9);
+
+    // An odd remainder: the odd millisecond goes to either side.
+    taps = releases(select_step(Pause, Target, 51, 30));
+    CHECK(taps.size() == 3);
+    CHECK(taps[0].held == 17 && taps[1].held == 17 && taps[2].held == 17);
+    CHECK(taps[2].at - taps[0].at == 51);
+    const int odd_before = taps[1].at - taps[0].at - taps[1].held;
+    const int odd_after = taps[2].at - taps[1].at - taps[2].held;
+    CHECK(odd_before + odd_after == 17);
+    CHECK(odd_before - odd_after == 1 || odd_after - odd_before == 1);
     return 0;
 }
 
