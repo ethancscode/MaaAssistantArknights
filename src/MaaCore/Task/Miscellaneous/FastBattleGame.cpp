@@ -435,11 +435,22 @@ void asst::FastBattleGame::undo()
 
 // ———————————————— steps ————————————————
 
+bool asst::FastBattleGame::enter_step_view()
+{
+    if (m_clean.empty()) {
+        if (!clear_selection()) {
+            return false;
+        }
+        read_hotbar(m_clean);
+    }
+    return m_selected_card || select_card() || clear_selection();
+}
+
 bool asst::FastBattleGame::step(int frames)
 {
     LogTraceFunction;
 
-    if (!m_selected_card && !select_card() && !clear_selection()) {
+    if (!enter_step_view()) {
         return false;
     }
     const bool slowed = m_selected_card.has_value();
@@ -597,6 +608,8 @@ bool asst::FastBattleGame::run_paused(size_t index)
         // The runner resumes next, which clears whatever is left of the action. Then run_normal() checks again.
         LogWarn << __FUNCTION__ << "| the action was not seen to take effect" << index;
     }
+    // It can have changed the hotbar, which moves the cards.
+    m_clean.release();
     return done;
 }
 

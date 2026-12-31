@@ -111,6 +111,8 @@ private:
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
     bool select_card();
+    // Selects a card, which slows the game and moves the camera, or nothing if no card can be selected.
+    bool enter_step_view();
     bool select_operator(const Point& location, Report& report);
     bool press_operator_button(const Point& button, size_t index, const Point& location, Report& report);
 
@@ -153,7 +155,7 @@ private:
 
     Screen m_seen;                            // the last look of m_pause
     cv::Mat m_kept;                           // an earlier one, to compare
-    cv::Mat m_clean;
+    cv::Mat m_clean;                          // with nothing selected; empty once it is outdated
     std::vector<fast::Pos> m_cards;           // every card, as last seen with nothing selected
     std::optional<fast::Pos> m_usable_card;   // one that can be selected
     std::optional<fast::Pos> m_selected_card; // the card selected by select_card()
