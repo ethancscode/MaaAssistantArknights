@@ -292,7 +292,7 @@ class Minitouch:
                     self.device = Device(*header, orientation)
                     return
         except queue.Empty:
-            pass
+            pass  # root-cause: no header in time is reported by the raise below
         self.close()
         raise ProbeError("minitouch printed no header: " + " | ".join(seen))
 
@@ -306,6 +306,7 @@ class Minitouch:
             self.process.stdin.flush()
         except OSError as error:
             raise self.failure() from error
+        # root-cause: minitouch never says when it has finished, so wait out the steps' own length
         time.sleep(ms / 1000 + 0.1)
         if self.process.poll() is not None:
             raise self.failure()
@@ -362,6 +363,7 @@ def load_reference():
 
 def run_measure(args, minitouch, reference):
     def grab():
+        # root-cause: nothing signals that the screen has caught up with the last touch
         time.sleep(SETTLE)
         return screenshot()
 
