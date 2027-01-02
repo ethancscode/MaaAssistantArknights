@@ -288,9 +288,9 @@ def capture_warnings(image):
     if selection != "card":
         state = "an operator is selected, not a card" if selection else "no card is selected"
         warnings.append(
-            f"{state}. MAA selects the leftmost card that is not on cooldown before it compares, "
-            "which moves the camera and colours the tiles, so this picture can only match if "
-            "there is no such card. Pause, tap that card and capture again")
+            f"{state}. Before it compares, MAA selects the first card from the left that is not on "
+            "cooldown, else the first card, which moves the camera and colours the tiles. So this "
+            "picture can match only if the hotbar is empty. Pause, tap that card and capture again")
     return warnings
 
 
@@ -510,7 +510,8 @@ def parse_args(argv):
     hold(step)
     add("sequence", "run a JSON list of steps").add_argument("file")
     capture = add("capture", "print an area as an \"until\" block for a strategy; "
-                             "first pause and select the leftmost card that is not on cooldown")
+                             "first pause and select the first card that is not on cooldown, "
+                             "else the first card")
     for name in ("x", "y", "w", "h"):
         capture.add_argument(name, type=int)
     meas = add("measure-step", "while paused: step repeatedly and watch the DP bar")

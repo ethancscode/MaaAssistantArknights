@@ -311,6 +311,10 @@ class Capturing(unittest.TestCase):
                 self.assertIn("until", json.loads(out))
                 for line, text in zip(err.splitlines(), expected):
                     self.assertIn(text, line)
+                if selected != "card":
+                    # MAA takes a card on cooldown too if there is no other.
+                    self.assertIn("else the first card", err)
+                    self.assertIn("only if the hotbar is empty", err)
 
 
 class AdbSettings(unittest.TestCase):
