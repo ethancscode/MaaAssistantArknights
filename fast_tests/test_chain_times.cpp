@@ -71,6 +71,10 @@ struct TimedGame : IChainGame
 
     bool wait_step(int) override { return false; }
 
+    int frames_to_spare(size_t, int) override { return 0; }
+
+    bool run_on(size_t, int) override { return false; }
+
     void remember_dp() override {}
 
     bool run_paused(size_t index) override
@@ -186,6 +190,46 @@ static int test_fell_back()
     return 0;
 }
 
+// Counted from the moment the action before was done.
+static int test_waited_frames()
+{
+    ChainTimes times;
+    times.begin({ 3, 7 });
+    times.stepped(2); // the first action of a chain has none before it
+    times.input(3, 50, 5);
+    times.done(60);
+    CHECK(times.frames() == 0);
+    times.stepped(3);
+    times.input(4, 70, 6);
+    times.done(80);
+
+    times.stepped(1);
+    times.ran(200.4);
+    times.ran(0.3);
+    times.stepped(40);
+    CHECK(times.frames() > 241.6 && times.frames() < 241.8);
+    times.input(5, 90, 7);
+    times.done(95);
+
+    CHECK(times.report(3, Chained).waited_frames == -1 && times.report(3, Chained).estimated_frames == -1);
+    CHECK(times.report(4, Chained).waited_frames == 3 && times.report(4, Chained).estimated_frames == 0);
+    CHECK(times.report(5, Chained).waited_frames == 242 && times.report(5, Chained).estimated_frames == 201);
+    CHECK(times.report(5, Chained).trigger_at == 80);
+
+    // How long an action waited that was done the ordinary way is not known.
+    times.stepped(1);
+    times.fell_back(6);
+    times.input(6, 100, 8);
+    CHECK(times.report(6, FellBack).waited_frames == -1);
+
+    times.done(110);
+    times.begin({ 7, 8 });
+    times.stepped(5);
+    times.input(7, 120, 9);
+    CHECK(times.report(7, Chained).waited_frames == -1);
+    return 0;
+}
+
 static int test_resumed_without_tap()
 {
     ChainTimes times;
@@ -231,6 +275,7 @@ int main()
     for (auto test : { test_chained,
                        test_advance_and_until,
                        test_fell_back,
+                       test_waited_frames,
                        test_resumed_without_tap,
                        test_tried_twice,
                        test_not_run }) {

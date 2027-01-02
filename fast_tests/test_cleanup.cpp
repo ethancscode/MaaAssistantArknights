@@ -7,6 +7,7 @@
 
 #include "../src/MaaCore/FastBattle/ChainRunner.h"
 #include "../src/MaaCore/FastBattle/PauseControl.h"
+#include "../src/MaaCore/FastBattle/Stretch.h"
 #include "check.h"
 
 using namespace asst::fast;
@@ -466,6 +467,8 @@ struct ChainGame : IChainGame
     PauseControl& control;
     std::vector<int> done;
     int fails_paused = -1; // this action cannot be done in the pause
+    int far_off = -1;      // this one has to wait, first with the game running
+    bool has_run_on = false;
 
     ChainGame(SimGame& g, PauseControl& c, size_t count) :
         game(g),
@@ -493,10 +496,47 @@ struct ChainGame : IChainGame
 
     Ready can_run(size_t index, int) override
     {
+        if (static_cast<int>(index) == far_off && !has_run_on) {
+            return control.clear() ? Ready::NotYet : Ready::Never;
+        }
         return control.clear() && static_cast<int>(index) != fails_paused ? Ready::Yes : Ready::Never;
     }
 
     bool wait_step(int) override { return false; }
+
+    int frames_to_spare(size_t, int) override { return 60; }
+
+    bool run_on(size_t, int frames) override
+    {
+        struct Running final : IRunningGame
+        {
+            ChainGame& chain;
+
+            explicit Running(ChainGame& c) :
+                chain(c)
+            {
+            }
+
+            bool look() override { return chain.game.look().has_value(); }
+
+            bool reason_shows() override { return false; }
+
+            int64_t now_ms() override { return chain.game.now_ms(); }
+
+            bool in_battle() override { return chain.in_battle(); }
+
+            bool stop_requested() override { return chain.stop_requested(); }
+
+            bool lost_control() override { return chain.lost_control(); }
+        } running(*this);
+
+        has_run_on = true;
+        if (!resume()) {
+            return false;
+        }
+        const int64_t until = game.now_ms() + frames * 1000 / FramesPerSecond;
+        return watch_stretch(running, until) != StretchEnd::Cut && pause();
+    }
 
     void remember_dp() override {}
 
@@ -541,13 +581,14 @@ private:
     bool m_lost = false;
 };
 
-static int run_strategy(const Setup& setup, int fails_paused, int advance)
+static int run_strategy(const Setup& setup, int fails_paused, int advance, int far_off)
 {
     SimGame game(setup);
     game.settle();
     PauseControl control(game, Retry);
     ChainGame chain(game, control, 3);
     chain.fails_paused = fails_paused;
+    chain.far_off = far_off;
     std::vector<FastFields> fields(3);
     fields[1].advance = advance;
     ++runs;
@@ -586,11 +627,12 @@ static int test_whole_strategy()
     const int before = runs;
     for (int look_ms : { 50, 300, 1000, 1500 }) {
         setup.look_ms = look_ms;
-        for (int variant = 0; variant < 2 * 2 * 4 * 2; ++variant) {
+        for (int variant = 0; variant < 2 * 2 * 4 * 3; ++variant) {
             setup.early = variant % 2;
             setup.lag_ms = variant / 2 % 2 * 300;
             const int fails_paused = variant / 4 % 4 - 1;
-            const int advance = variant / 16;
+            const int advance = variant / 16 == 1;
+            const int far_off = variant / 16 == 2 ? 1 : -1;
             for (int64_t at = 0; at <= 24 * look_ms; at += look_ms / 2) {
                 std::vector<Setup> cases;
                 for (int64_t stop_at : { Never, at + 700, int64_t { 5000 } }) {
@@ -609,11 +651,12 @@ static int test_whole_strategy()
                 cases.push_back(setup);
                 cases.back().slow_look_at = at;
                 for (const Setup& one : cases) {
-                    if (run_strategy(one, fails_paused, advance)) {
+                    if (run_strategy(one, fails_paused, advance, far_off)) {
                         std::cerr << "  look " << one.look_ms << " early " << one.early << " lag " << one.lag_ms
-                                  << " fails " << fails_paused << " advance " << advance << " misread " << one.misread
-                                  << " at " << one.misread_at << " end " << one.end_at << " broken " << one.broken_from
-                                  << " slow " << one.slow_look_at << " stop " << one.stop_at << '\n';
+                                  << " fails " << fails_paused << " advance " << advance << " far off " << far_off
+                                  << " misread " << one.misread << " at " << one.misread_at << " end " << one.end_at
+                                  << " broken " << one.broken_from << " slow " << one.slow_look_at << " stop "
+                                  << one.stop_at << '\n';
                         return 1;
                     }
                 }

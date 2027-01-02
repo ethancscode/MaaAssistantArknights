@@ -26,14 +26,16 @@ struct When
 struct FakeGame : IChainGame
 {
     Calls calls;
-    std::vector<When> fails; // these calls return false
-    When stop_on;            // Stop is pressed during this call
-    When end_on;             // the battle ends during this call
-    When lose_on;            // the connection is lost for good during this call
-    int match_on = 1;        // the first matches() that returns true
-    size_t ready_index = 0;  // this action is ready
-    int ready_on = 1;        // only at this can_run()
+    std::vector<When> fails;  // these calls return false
+    When stop_on;             // Stop is pressed during this call
+    When end_on;              // the battle ends during this call
+    When lose_on;             // the connection is lost for good during this call
+    int match_on = 1;         // the first matches() that returns true
+    size_t ready_index = 0;   // this action is ready
+    int ready_on = 1;         // only at this can_run()
     std::vector<int> seen_waited;
+    std::vector<int> far_off; // what the calls of frames_to_spare() return, 0 after the last
+    size_t asked = 0;
     bool paused = false;
     bool stopped = false;
     bool over = false;
@@ -77,6 +79,13 @@ struct FakeGame : IChainGame
     }
 
     bool wait_step(int frames) override { return in_pause(true, "wait " + std::to_string(frames)); }
+
+    int frames_to_spare(size_t, int) override { return asked < far_off.size() ? far_off[asked++] : 0; }
+
+    bool run_on(size_t index, int frames) override
+    {
+        return in_pause(true, "run on " + std::to_string(index) + " for " + std::to_string(frames));
+    }
 
     void remember_dp() override { record("dp"); }
 
@@ -228,6 +237,84 @@ static int test_wait_has_a_limit()
     CHECK(
         Calls(game.calls.end() - 7, game.calls.end()) ==
         Calls { "can_run 0", "resume", "normal 0", "pause", "can_run 1", "paused 1", "resume" });
+    return 0;
+}
+
+// While the reason is far away the game runs at normal speed, and after that frame by frame again.
+static int test_runs_on_while_far_off()
+{
+    FakeGame game;
+    game.ready_on = 5;
+    game.far_off = { 200, 0, 100 };
+    CHECK(run(game, plain(1)) == Outcomes { Chained });
+    CHECK(
+        saw(game,
+            { "pause",
+              "can_run 0",
+              "run on 0 for 200",
+              "can_run 0",
+              "wait 1",
+              "can_run 0",
+              "run on 0 for 100",
+              "can_run 0",
+              "wait 1",
+              "can_run 0",
+              "paused 0",
+              "resume" }));
+    CHECK(game.seen_waited == std::vector<int> { 0, 200, 201, 301, 302 });
+
+    // However late the stretch ends, the first 2 s after it go by one frame at a time.
+    FakeGame late;
+    late.ready_on = 1'000'000;
+    late.far_off.assign(50, 0);
+    late.far_off.push_back(700);
+    CHECK(run(late, plain(1)) == Outcomes { FellBack });
+    CHECK(late.seen_waited[50] == 50 && late.seen_waited[51] == 750);
+    CHECK(late.seen_waited[111] == 810 && late.seen_waited[112] == 812);
+    CHECK(late.seen_waited.back() == MaxWaitFrames);
+
+    // It never runs past the limit.
+    FakeGame endless;
+    endless.ready_on = 1'000'000;
+    endless.far_off = { 5000 };
+    CHECK(run(endless, plain(1)) == Outcomes { FellBack });
+    CHECK(saw(endless, { "pause", "can_run 0", "run on 0 for 900", "can_run 0", "resume", "normal 0" }));
+
+    // The strategy may expect a longer wait.
+    auto fields = plain(2);
+    fields[1].chain = true;
+    fields[1].expect_frames = 2000;
+    FakeGame expected;
+    expected.ready_index = 1;
+    expected.ready_on = 1'000'000;
+    CHECK(run(expected, fields) == Outcomes { Chained, FellBack });
+    CHECK(expected.seen_waited.back() == MaxWaitFrames + 2000);
+    return 0;
+}
+
+static int test_run_on_is_cut_short()
+{
+    const std::string call = "run on 0 for 200";
+    for (When FakeGame::* end : { &FakeGame::stop_on, &FakeGame::end_on, &FakeGame::lose_on }) {
+        for (bool noticed : { true, false }) {
+            FakeGame game;
+            game.ready_on = 9;
+            game.far_off = { 200 };
+            game.*end = { call };
+            if (noticed) {
+                game.fails = { { call } };
+            }
+            CHECK(run(game, plain(2)) == Outcomes { NotRun, NotRun });
+            CHECK(saw(game, { "pause", "can_run 0", call, "resume" }));
+        }
+    }
+
+    FakeGame failed;
+    failed.ready_on = 9;
+    failed.far_off = { 200 };
+    failed.fails = { { call } };
+    CHECK(run(failed, plain(1)) == Outcomes { FellBack });
+    CHECK(saw(failed, { "pause", "can_run 0", call, "resume", "normal 0" }));
     return 0;
 }
 
@@ -889,6 +976,8 @@ int main()
                        test_advance_then_until,
                        test_waits_until_ready,
                        test_wait_has_a_limit,
+                       test_runs_on_while_far_off,
+                       test_run_on_is_cut_short,
                        test_wait_is_cut_short,
                        test_when_dp_is_read,
                        test_range_inside_strategy,

@@ -99,6 +99,28 @@ static int test_chain_rules()
     return 0;
 }
 
+static int test_expect_frames()
+{
+    auto chain = views({ false, true, true });
+    chain[1].fast.expect_frames = 1;
+    chain[2].fast.expect_frames = 900;
+    chain[2].fast.cost_changes = 4;
+    CHECK(!validate_fast(true, chain));
+    CHECK(fails_at(validate_fast(false, chain), 1));
+
+    for (int frames : { 0, -5 }) {
+        chain[2].fast.expect_frames = frames;
+        CHECK(fails_at(validate_fast(true, chain), 2));
+    }
+
+    // There is no action before it to count from.
+    auto first = views({ false, false });
+    first[1].fast.expect_frames = 30;
+    CHECK(fails_at(validate_fast(true, first), 1));
+    CHECK(fails_at(validate_fast(false, first), 1));
+    return 0;
+}
+
 static int test_needs_fast_input()
 {
     CHECK(fails_at(validate_fast(false, views({ false, true })), 1));
@@ -267,6 +289,7 @@ int main()
 {
     for (auto test : { test_valid,
                        test_chain_rules,
+                       test_expect_frames,
                        test_needs_fast_input,
                        test_advance_and_until,
                        test_until_values,

@@ -1,5 +1,7 @@
 #include "ChainRunner.h"
 
+#include <algorithm>
+
 namespace asst::fast
 {
 // How far one action got inside the pause.
@@ -39,8 +41,10 @@ static InPause wait_until(IChainGame& game, const UntilSpec& until)
     return matched ? InPause::Done : InPause::Failed;
 }
 
-static InPause wait_until_ready(IChainGame& game, size_t index)
+static InPause wait_until_ready(IChainGame& game, size_t index, const FastFields& fields)
 {
+    const int64_t limit = int64_t { MaxWaitFrames } + fields.expect_frames.value_or(0);
+    int stepped = 0; // since the game last ran at normal speed
     for (int waited = 0;;) {
         // Every step and look takes time, so Stop may have been pressed.
         if (must_quit(game)) {
@@ -53,11 +57,21 @@ static InPause wait_until_ready(IChainGame& game, size_t index)
         if (ready == Ready::Yes) {
             return InPause::Done;
         }
-        if (ready == Ready::Never || waited >= MaxWaitFrames) {
+        if (ready == Ready::Never || waited >= limit) {
             return InPause::Failed;
         }
-        const int frames = waited < ExactWaitFrames ? 1 : 2;
-        if (!game.wait_step(frames)) {
+        int frames = static_cast<int>(std::min<int64_t>(game.frames_to_spare(index, waited), limit - waited));
+        bool passed = false;
+        if (frames > 0) {
+            passed = game.run_on(index, frames);
+            stepped = 0;
+        }
+        else {
+            frames = stepped < ExactWaitFrames ? 1 : 2;
+            passed = game.wait_step(frames);
+            stepped += frames;
+        }
+        if (!passed) {
             return game.in_battle() ? InPause::Failed : InPause::Quit;
         }
         waited += frames;
@@ -79,7 +93,7 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
             return result;
         }
     }
-    if (const InPause result = wait_until_ready(game, index); result != InPause::Done) {
+    if (const InPause result = wait_until_ready(game, index, fields); result != InPause::Done) {
         return result;
     }
     return game.run_paused(index) ? InPause::Done : InPause::Failed;

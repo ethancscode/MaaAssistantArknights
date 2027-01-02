@@ -88,7 +88,7 @@ static std::optional<std::string> parse_until(const json::value& json, asst::fas
     return std::nullopt;
 }
 
-// Reads an action's chain, advance and until. On failure returns the reason.
+// Reads an action's chain, advance, until and expect_frames. On failure returns the reason.
 // Only the types are checked here; the rules are in asst::fast::validate_fast.
 static std::optional<std::string> parse_fast_fields(const json::value& json, asst::fast::FastFields& fast)
 {
@@ -110,6 +110,12 @@ static std::optional<std::string> parse_fast_fields(const json::value& json, ass
             return error;
         }
         fast.until = std::move(until);
+    }
+    if (json.contains("expect_frames")) {
+        if (!json.at("expect_frames").is<int>()) {
+            return "expect_frames must be an integer";
+        }
+        fast.expect_frames = json.at("expect_frames").as_integer();
     }
     return std::nullopt;
 }

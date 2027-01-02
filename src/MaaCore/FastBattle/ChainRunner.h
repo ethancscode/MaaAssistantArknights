@@ -12,11 +12,13 @@
 namespace asst::fast
 {
 // How long an action of a chain is waited for: until its skill is ready, its card can be deployed, its operator can be
-// selected, or the DP has changed. At 30 frames a second this is 30 s, as long as most skills need.
+// selected, or the DP has changed. At 30 frames a second this is 30 s, as long as most skills need. With expect_frames
+// it is waited for that much longer.
 //
-// One frame at a time costs about 0.22 s of real time, or 0.35 s with an operator's panel open, which slows the game.
-// So that is done only for the first 2 s. Two frames at a time cost 0.12 s or 0.26 s per frame, and the action is at
-// most one frame late.
+// While the reason is known to be far away the game runs at normal speed, up to ExactWaitFrames before it, which is 2
+// s. Then it is stepped. One frame at a time costs about 0.22 s of real time, or 0.35 s with an operator's panel open,
+// which slows the game. So that is done only for the first 2 s. Two frames at a time cost 0.12 s or 0.26 s per frame,
+// and the action is at most one frame late.
 inline constexpr int MaxWaitFrames = 900;
 inline constexpr int ExactWaitFrames = 60;
 // Skill and Retreat wait with the panel open for this long. Closing it is faster, but opening it again takes the game
@@ -53,12 +55,21 @@ public:
     virtual bool matches(const UntilSpec& until) = 0;
 
     // Called only while paused, right before run_paused(index) or wait_step(). Whether the action can be done now.
-    // waited is the number of frames passed by wait_step() for this action.
+    // waited is the number of frames passed by wait_step() and run_on() for this action.
     virtual Ready can_run(size_t index, int waited) = 0;
 
     // Called only while paused, after can_run() returned NotYet. Like step(), but keeps the view can_run() left, so
     // that the action can follow in the same pause.
     virtual bool wait_step(int frames) = 0;
+
+    // Called only while paused, after can_run() returned NotYet. How many frames can pass at normal speed without
+    // missing the moment when the action can be done. 0 to step instead.
+    virtual int frames_to_spare(size_t index, int waited) = 0;
+
+    // Called only while paused, instead of wait_step(). Lets the game run at normal speed for that long, or until the
+    // action can be done if that is earlier, and ends paused. All the frames count as waited, so that the wait ends
+    // even if the game wrongly seems ready again and again. False if that could not be done.
+    virtual bool run_on(size_t index, int frames) = 0;
 
     // Called right after an action, paused or not, if the next one has cost_changes.
     virtual void remember_dp() = 0;

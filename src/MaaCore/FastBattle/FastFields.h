@@ -38,6 +38,13 @@ struct FastFields
     // other skills: a number that only the event reaches in the time it takes, such as half of a refund, is safest.
     // The first action of a chain has the ordinary condition, which MAA waits for before the chain.
     int cost_changes = 0;
+    // Chained actions only: about how many game frames (30 a second) after the action before it was done this one's
+    // reason comes, that is, its skill is ready, its card can be deployed or cost_changes is reached. Until 2 s before
+    // that the game runs at normal speed, and then frame by frame. Without it that is estimated from the skill points
+    // or DP still missing, and a wait for cost_changes goes frame by frame from the start. The number never starts the
+    // action: that waits for its reason, whether it comes earlier or later. The report of a run gives waited_frames for
+    // this.
+    std::optional<int> expect_frames;
 
     bool operator==(const FastFields&) const = default;
 };

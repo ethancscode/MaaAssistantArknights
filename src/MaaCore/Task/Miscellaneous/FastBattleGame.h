@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include <meojson/json.hpp>
@@ -16,6 +17,7 @@
 #include "FastBattle/ScreenCheck.h"
 #include "FastBattle/ScreenWait.h"
 #include "FastBattle/StepView.h"
+#include "FastBattle/Stretch.h"
 #include "FastBattle/TouchSteps.h"
 #include "MaaUtils/NoWarningCVMat.hpp"
 
@@ -55,6 +57,8 @@ public:
     virtual bool matches(const fast::UntilSpec& until) override;
     virtual fast::Ready can_run(size_t index, int waited) override;
     virtual bool wait_step(int frames) override;
+    virtual int frames_to_spare(size_t index, int waited) override;
+    virtual bool run_on(size_t index, int frames) override;
     virtual void remember_dp() override;
     virtual bool run_paused(size_t index) override;
     virtual bool run_normal(size_t index) override;
@@ -134,10 +138,25 @@ private:
     // Lets the paused game run for that long.
     bool run_frames(int frames, bool slowed);
 
+    // 1 or 2, with nothing selected.
+    double normal_speed() const;
+    // Every game frame that passes in a chain is counted by one of these.
+    void count_stepped(int frames);
+    void count_ran(int64_t ms, double speed);
+    // The action was done, or given up. The next one's frames count from now on.
+    void note_finished(const battle::copilot::Action& action, bool done);
+
     fast::Ready can_deploy(const battle::copilot::Action& action, int waited);
     fast::Ready can_press(const battle::copilot::Action& action, size_t index, int waited);
     // Yes if the operator's panel is open now, NotYet if the game ignored the tap, Never if it cannot be tapped.
-    fast::Ready open_panel(const Point& location, size_t index);
+    // urgent selects a card first if possible, so that fewer frames pass.
+    fast::Ready open_panel(const Point& location, size_t index, bool urgent);
+    // Whether this screen, with nothing selected, shows that the action can be done.
+    bool reason_shows(const battle::copilot::Action& action, const cv::Mat& image);
+    // How many skill points or how much DP the action still needs, as the screen shows it now.
+    std::optional<int> missing_points(const battle::copilot::Action& action);
+    std::optional<fast::SkillPoints> read_skill_points(const cv::Mat& image) const;
+    std::optional<int> read_cost(const battle::DeploymentOper& card, const cv::Mat& image) const;
     // Whether the DP has changed as the action asks for.
     bool dp_has_changed(const battle::copilot::Action& action, const cv::Mat& image);
     // The ordinary way to wait for the same. False if the battle ended or Stop was pressed.
@@ -170,7 +189,10 @@ private:
     BattleProcessTask& m_task;
     int64_t m_started_at = 0;
     fast::ChainTimes m_times;
-    int64_t m_ran_until = 0; // the release of the last touch that paused the game
+    int64_t m_ran_until = 0;                         // the release of the last touch that paused the game
+    std::optional<int64_t> m_running_since;          // while it runs, or may run, between two pauses
+    double m_frames = 0.0;                           // all that were counted
+    std::unordered_map<Point, double> m_deployed_at; // m_frames then
 
     fast::PauseControl m_pause;
     fast::Pos m_pause_button;
@@ -185,6 +207,10 @@ private:
     bool m_select_missed = false;   // the last try to open a panel
     int m_missed_selects = 0;       // in a row, for this action
     int m_until_looks = 0;          // by matches() for the current until
+    int m_stepped = 0;              // by wait_step() for this action, since the game last ran at normal speed
+    int m_read_points_at = 0;       // m_stepped when the missing points are to be read next
+    bool m_urgent = false;          // how to select this action's operator
+    fast::WaitEstimate m_estimate;  // for this action
 
     Screen m_seen;                  // the last look of m_pause
     cv::Mat m_kept;                 // an earlier one, to compare

@@ -55,8 +55,16 @@ static std::optional<std::string>
     const FastFields& fast = action.fast;
     const bool times_itself = fast.advance != 0 || fast.until;
 
-    if (!fast_input && (fast.chain || times_itself)) {
-        return "chain, advance and until need \"fast_input\": true";
+    if (!fast_input && (fast.chain || times_itself || fast.expect_frames)) {
+        return "chain, advance, until and expect_frames need \"fast_input\": true";
+    }
+    if (fast.expect_frames) {
+        if (!fast.chain) {
+            return "expect_frames needs \"chain\": true, because it counts from the action before";
+        }
+        if (*fast.expect_frames < 1) {
+            return "expect_frames must be at least 1";
+        }
     }
     if (fast.chain) {
         if (index == 0) {

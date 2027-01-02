@@ -15,6 +15,7 @@
 #include "Utils/Logger.hpp"
 #include "Vision/Battle/BattlefieldMatcher.h"
 #include "Vision/Matcher.h"
+#include "Vision/RegionOCRer.h"
 
 using namespace asst::battle;
 using namespace asst::battle::copilot;
@@ -25,7 +26,6 @@ static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
 static constexpr int MaxStepGapMs = 1000;
 static constexpr int MaxMissedSelects = 30; // in about 20 frames an operator that was just deployed can be selected
-static constexpr int FramesPerSecond = 30;
 static constexpr int UntilMargin = 4;       // pixels on each side that the picture may have moved
 static const std::string Stranger = "?";    // no operator has this name
 
@@ -153,6 +153,7 @@ asst::FastBattleGame::~FastBattleGame()
 void asst::FastBattleGame::begin_chain(fast::ChainRange range)
 {
     m_times.begin(range);
+    m_running_since.reset();
     m_pause.forget();
     m_attempt.reset();
     m_until_looks = 0;
@@ -380,6 +381,7 @@ bool asst::FastBattleGame::send_through_pause(const std::vector<fast::TouchStep>
     m_pause.pressed_in_pairs(sent);
     const int64_t now = now_ms();
     m_ran_until = now;
+    m_running_since = now; // counts only if the last tap was missed, so that the game has to be paused now
     if (sent && m_task.m_use_game_clock) {
         m_task.m_game_clock.resume(now - gap_ms);
         m_task.m_game_clock.pause(now);
@@ -400,9 +402,15 @@ bool asst::FastBattleGame::confirm_paused()
     const bool paused = m_pause.pause();
     if (paused && m_pause.last_tap_ms() != tapped_before) {
         m_ran_until = m_pause.last_tap_ms();
+        if (m_running_since) {
+            count_ran(m_ran_until - *m_running_since, m_task.m_game_slowed ? SlowedSpeed : normal_speed());
+        }
         if (m_task.m_use_game_clock) {
             m_task.m_game_clock.pause(m_ran_until);
         }
+    }
+    if (paused) {
+        m_running_since.reset();
     }
     return paused;
 }
@@ -442,6 +450,9 @@ bool asst::FastBattleGame::resume()
         m_task.m_game_clock.resume(tapped ? m_pause.last_tap_ms() : now);
     }
     m_times.resumed(tapped ? std::make_optional(m_pause.last_tap_ms()) : std::nullopt, now);
+    if (tapped || !m_running_since) {
+        m_running_since = tapped ? m_pause.last_tap_ms() : now;
+    }
     m_at_rest = false; // also if it was running already
     return true;
 }
@@ -550,7 +561,7 @@ bool asst::FastBattleGame::step(int frames)
 
 bool asst::FastBattleGame::run_frames(int frames, bool slowed)
 {
-    const double speed = slowed ? SlowedSpeed : (m_task.m_in_speedup ? 2.0 : 1.0);
+    const double speed = slowed ? SlowedSpeed : normal_speed();
     m_task.note_game_slowed(slowed);
     LogInfo << __FUNCTION__ << VAR(frames) << VAR(slowed);
 
@@ -565,9 +576,36 @@ bool asst::FastBattleGame::run_frames(int frames, bool slowed)
         if (!send_through_pause(fast::frame_step(m_pause_button, gap, options.hold_ms), gap)) {
             return false;
         }
+        count_stepped(now);
         frames -= now;
     }
     return true;
+}
+
+double asst::FastBattleGame::normal_speed() const
+{
+    return m_task.m_in_speedup ? 2.0 : 1.0;
+}
+
+void asst::FastBattleGame::count_stepped(int frames)
+{
+    m_times.stepped(frames);
+    m_frames += frames;
+}
+
+void asst::FastBattleGame::count_ran(int64_t ms, double speed)
+{
+    const double frames = static_cast<double>(ms) * speed * fast::FramesPerSecond / 1000;
+    m_times.ran(frames);
+    m_frames += frames;
+}
+
+void asst::FastBattleGame::note_finished(const Action& action, bool done)
+{
+    m_times.done(now_ms());
+    if (done && action.type == ActionType::Deploy && action.location) {
+        m_deployed_at.insert_or_assign(*action.location, m_frames);
+    }
 }
 
 bool asst::FastBattleGame::wait_step(int frames)
@@ -579,6 +617,7 @@ bool asst::FastBattleGame::wait_step(int frames)
     if (!run_frames(frames, on_panel)) {
         return false;
     }
+    m_stepped += frames;
     // The screenshot that showed the game paused again is enough: the camera did not move. If the picture was still
     // from before the step, what is waited for is seen at the next look, one step late, but never too early.
     m_panel.reset();
@@ -591,6 +630,98 @@ bool asst::FastBattleGame::wait_step(int frames)
         }
     }
     return true;
+}
+
+int asst::FastBattleGame::frames_to_spare(size_t index, int waited)
+{
+    if (m_select_missed) {
+        return 0; // the next try to select the operator lets the game run
+    }
+    const Action& action = m_task.get_combat_data().actions.at(index);
+    double left = 0.0;
+    bool sure = true;
+    if (action.fast.expect_frames) {
+        left = *action.fast.expect_frames - m_times.frames();
+    }
+    else {
+        // The numbers change about once a second.
+        if (m_stepped < m_read_points_at) {
+            return 0;
+        }
+        m_read_points_at = m_stepped + fast::FramesPerSecond;
+        // If the action waits for cost_changes too, it still cannot be done before it has these.
+        const auto missing = missing_points(action);
+        if (!missing) {
+            return 0;
+        }
+        m_estimate.read(*missing, m_times.frames());
+        left = m_estimate.frames_left();
+        sure = m_estimate.rate_known();
+        LogInfo << __FUNCTION__ << action.name << VAR(*missing) << VAR(left) << VAR(sure);
+    }
+    int frames = fast::stretch_frames(left, sure);
+    if (action.type == ActionType::UseSkill && action.timeout_ms >= 0) {
+        const int until_timeout = action.timeout_ms / 1000 * fast::FramesPerSecond - waited;
+        frames = std::clamp(until_timeout, 0, frames);
+    }
+    return frames;
+}
+
+bool asst::FastBattleGame::run_on(size_t index, int frames)
+{
+    LogTraceFunction;
+    LogInfo << __FUNCTION__ << VAR(index) << VAR(frames);
+
+    struct Running final : fast::IRunningGame
+    {
+        FastBattleGame& game;
+        const Action& action;
+        std::optional<Screen> screen;
+
+        Running(FastBattleGame& g, const Action& a) :
+            game(g),
+            action(a)
+        {
+        }
+
+        bool look() override
+        {
+            screen = game.take_screen();
+            return screen.has_value();
+        }
+
+        bool reason_shows() override { return game.reason_shows(action, screen->image); }
+
+        int64_t now_ms() override { return game.now_ms(); }
+
+        bool in_battle() override { return game.in_battle(); }
+
+        bool stop_requested() override { return game.stop_requested(); }
+
+        bool lost_control() override { return game.lost_control(); }
+    } running(*this, m_task.get_combat_data().actions.at(index));
+
+    m_stepped = 0;
+    m_read_points_at = 0;
+    m_watch_panel = false;
+    // This also closes the operator's panel, which would slow the game.
+    if (!resume()) {
+        return false;
+    }
+    const double ms = frames * 1000 / (fast::FramesPerSecond * normal_speed());
+    switch (fast::watch_stretch(running, *m_running_since + static_cast<int64_t>(ms))) {
+    case fast::StretchEnd::Over:
+        break;
+    case fast::StretchEnd::ReasonShows:
+        LogInfo << __FUNCTION__ << "| earlier than expected" << running.action.name;
+        note_trigger(running.screen->taken_at);
+        m_reason_missing = false;
+        break;
+    case fast::StretchEnd::Cut:
+        LogWarn << __FUNCTION__ << "| cut short" << index;
+        return false; // the game is running, which is how every way out leaves it
+    }
+    return pause();
 }
 
 bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
@@ -773,6 +904,73 @@ bool asst::FastBattleGame::dp_has_changed(const Action& action, const cv::Mat& i
     return now && m_dp_before && fast::dp_changed(*m_dp_before, *now, change);
 }
 
+bool asst::FastBattleGame::reason_shows(const Action& action, const cv::Mat& image)
+{
+    if (!dp_has_changed(action, image)) {
+        return false;
+    }
+    if (action.type == ActionType::UseSkill) {
+        const auto location = m_task.find_oper_location(action);
+        return location && m_task.is_skill_ready(*location, image);
+    }
+    if (action.type == ActionType::Deploy) {
+        auto cards = find_cards(image);
+        if (!cards) {
+            return false;
+        }
+        name_cards(*cards);
+        const auto name = m_task.get_name_from_group(action.role, action.name);
+        return std::ranges::any_of(*cards, [&](const DeploymentOper& card) {
+            return (name.role == Role::Unknown || card.role == name.role) && card.name == name.name && card.available;
+        });
+    }
+    return true;
+}
+
+std::optional<int> asst::FastBattleGame::missing_points(const Action& action)
+{
+    if (action.type == ActionType::UseSkill) {
+        const auto points = m_panel ? read_skill_points(m_panel->image) : std::nullopt;
+        return points ? std::make_optional(points->need - points->have) : std::nullopt;
+    }
+    if (action.type != ActionType::Deploy) {
+        return std::nullopt;
+    }
+    const auto card = find_card(m_task.get_name_from_group(action.role, action.name));
+    if (card == m_task.m_cur_deployment_opers.cend() || card->available || card->cooling) {
+        return std::nullopt; // DP is not what it waits for
+    }
+    const auto cost = read_cost(*card, m_clean);
+    const auto dp = cost ? read_dp(m_clean) : std::nullopt;
+    return dp && *cost > *dp ? std::make_optional(*cost - *dp) : std::nullopt;
+}
+
+std::optional<asst::fast::SkillPoints> asst::FastBattleGame::read_skill_points(const cv::Mat& image) const
+{
+    // Below the skill button as seen from above, right of the lightning. It lies there on every map, and is level.
+    static const Rect PointsRect(352, 449, 84, 26);
+
+    RegionOCRer analyzer(m_task.get_top_view(image, true, m_task.m_has_multi_stages), PointsRect);
+    analyzer.set_replace(Task.get<OcrTaskInfo>("NumberOcrReplace")->replace_map);
+    analyzer.set_use_char_model(true);
+    const auto text = analyzer.analyze();
+    return text ? fast::parse_skill_points(text->text) : std::nullopt;
+}
+
+std::optional<int> asst::FastBattleGame::read_cost(const DeploymentOper& card, const cv::Mat& image) const
+{
+    BattlefieldMatcher analyzer(image);
+    analyzer.set_object_of_interest({ .deployment = true, .oper_cost = true });
+    const auto result = analyzer.analyze();
+    if (!result) {
+        return std::nullopt;
+    }
+    const auto same = std::ranges::find_if(result->deployment, [&](const DeploymentOper& oper) {
+        return oper.rect.x == card.rect.x;
+    });
+    return same != result->deployment.end() && same->cost >= 0 ? std::make_optional(same->cost) : std::nullopt;
+}
+
 asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
 {
     LogTraceFunction;
@@ -782,6 +980,10 @@ asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
         m_reason_missing = false;
         m_watch_panel = false;
         m_missed_selects = 0;
+        m_stepped = 0;
+        m_read_points_at = 0;
+        m_urgent = true;
+        m_estimate = {};
     }
     m_select_missed = false;
     if (action.fast.cost_changes != 0 && !m_dp_before) {
@@ -792,7 +994,7 @@ asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
     const bool deploys = action.type == ActionType::Deploy;
     auto ready = deploys ? can_deploy(action, waited) : can_press(action, index, waited);
     if (ready == fast::Ready::NotYet && action.type == ActionType::UseSkill && action.timeout_ms >= 0 &&
-        waited * 1000 / FramesPerSecond >= action.timeout_ms) {
+        waited * 1000 / fast::FramesPerSecond >= action.timeout_ms) {
         ready = fast::Ready::Never;
     }
     if (ready != fast::Ready::Yes) {
@@ -810,7 +1012,8 @@ asst::fast::Ready asst::FastBattleGame::can_deploy(const Action& action, int wai
     const auto name = m_task.get_name_from_group(action.role, action.name);
     if (!read_hotbar(m_clean) || find_card(name) == m_task.m_cur_deployment_opers.cend()) {
         // It can come back from the field or be hidden for a moment, but an unknown card stays unknown in the pause.
-        return waited < fast::ExactWaitFrames ? fast::Ready::NotYet : fast::Ready::Never;
+        const int longest = fast::ExactWaitFrames + action.fast.expect_frames.value_or(0);
+        return waited < longest ? fast::Ready::NotYet : fast::Ready::Never;
     }
     if (!find_card(name)->available || !dp_has_changed(action, m_clean)) {
         m_reason_missing = true;
@@ -822,7 +1025,8 @@ asst::fast::Ready asst::FastBattleGame::can_deploy(const Action& action, int wai
     return fast::Ready::Yes;
 }
 
-// Waits with the operator's panel open, so that no frame passes between the reason and the tap on the button.
+// Waits for the last part with the operator's panel open, so that no frame passes between the reason and the tap on the
+// button.
 asst::fast::Ready asst::FastBattleGame::can_press(const Action& action, size_t index, int waited)
 {
     const auto location = m_task.find_oper_location(action);
@@ -833,21 +1037,37 @@ asst::fast::Ready asst::FastBattleGame::can_press(const Action& action, size_t i
     const bool is_skill = action.type == ActionType::UseSkill;
 
     // A long wait goes on with nothing selected, because that lets more time pass between two screenshots.
-    if (waited >= fast::PanelWaitFrames && !m_watch_panel) {
+    const bool long_wait = m_stepped >= fast::PanelWaitFrames && !m_watch_panel;
+    // The map also tells how to open a skill's panel, and with expect_frames whether any panel is needed yet. After a
+    // missed tap nothing has changed.
+    const bool ask_map = !m_panel && m_missed_selects == 0 && (is_skill || action.fast.expect_frames);
+    if (long_wait || ask_map) {
         if (!clean_screen()) {
             return fast::Ready::Never;
         }
-        if (!dp_has_changed(action, m_clean) || (is_skill && !m_task.is_skill_ready(*location, m_clean))) {
+        const bool shows = reason_shows(action, m_clean);
+        if (!shows && (long_wait || (action.fast.expect_frames && frames_to_spare(index, waited) > 0))) {
             m_reason_missing = true;
             return fast::Ready::NotYet;
         }
-        m_watch_panel = true;
-        note_trigger(m_clean_at);
-        m_reason_missing = false;
+        if (shows && m_reason_missing) {
+            note_trigger(m_clean_at);
+            m_reason_missing = false;
+        }
+        m_watch_panel = m_watch_panel || long_wait;
+
+        const auto deployed = m_deployed_at.find(*location);
+        fast::SelectReason reason { .retreat = !is_skill };
+        reason.skill_shows_ready = is_skill && m_task.is_skill_ready(*location, m_clean);
+        if (deployed != m_deployed_at.end()) {
+            reason.since_deployed = m_frames - deployed->second;
+        }
+        // While it is stepped, the reason can come any moment.
+        m_urgent = m_stepped > 0 || fast::select_is_urgent(reason);
     }
 
     if (!m_panel) {
-        const auto opened = open_panel(*location, index);
+        const auto opened = open_panel(*location, index, m_urgent);
         if (opened != fast::Ready::Yes) {
             m_select_missed = opened == fast::Ready::NotYet;
             return ++m_missed_selects < MaxMissedSelects ? opened : fast::Ready::Never;
@@ -890,8 +1110,8 @@ bool asst::FastBattleGame::run_paused(size_t index)
         break;
     }
     if (done) {
-        m_dp_before.reset();    // run_normal() still needs it if this failed
-        note_trigger(now_ms()); // of the action after it
+        m_dp_before.reset(); // run_normal() still needs it if this failed
+        note_finished(action, true);
     }
     else {
         // The runner resumes next, which clears whatever is left of the action. Then run_normal() checks again.
@@ -938,7 +1158,9 @@ bool asst::FastBattleGame::run_normal(size_t index)
     m_dp_before.reset();
     m_until_looks = 0;
     ordinary_code_ran();
-    note_trigger(now_ms()); // of the action after it, which is tried in a new pause
+    // The action after it is tried in a new pause, and until then the game runs.
+    note_finished(action, done);
+    m_running_since = now_ms();
     return done;
 }
 
@@ -1090,7 +1312,7 @@ bool asst::FastBattleGame::skill_button_ready(const cv::Mat& image) const
 }
 
 // The game ignores taps on the field while paused, so it has to run for a moment. A selected card slows it.
-asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t index)
+asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t index, bool urgent)
 {
     // With a card selected the camera looks from the side, as when dragging one.
     const auto side = m_task.m_side_tile_info.find(location);
@@ -1103,10 +1325,11 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
         const auto iter = m_task.m_side_tile_info.find(tile);
         return iter == m_task.m_side_tile_info.cend() ? std::nullopt : std::make_optional(to_pos(iter->second.pos));
     };
-    const auto in_card_view = fast::card_view_target(
-        to_pos(side->second.pos),
-        side_pos({ location.x - 1, location.y }),
-        side_pos({ location.x + 1, location.y }));
+    const auto in_card_view = urgent ? fast::card_view_target(
+                                           to_pos(side->second.pos),
+                                           side_pos({ location.x - 1, location.y }),
+                                           side_pos({ location.x + 1, location.y }))
+                                     : std::nullopt;
     if (in_card_view ? !fast::enter_step_view(*this) : !clean_screen()) {
         return fast::Ready::Never;
     }
@@ -1120,6 +1343,7 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
     m_selected_card.reset(); // selecting the operator deselects it
     LogInfo << __FUNCTION__ << "| select" << location << VAR(target.x) << VAR(target.y) << VAR(slowed);
     const bool sent = send_through_pause(steps, options.select_gap_ms);
+    count_ran(options.select_gap_ms, slowed ? SlowedSpeed : normal_speed());
     m_pause.touched();
     if (!sent) {
         return fast::Ready::Never;
@@ -1211,5 +1435,7 @@ json::object asst::FastBattleGame::timing(size_t index, fast::ActionOutcome outc
         { "resumed_ms", since_start(times.resumed_at) },
         { "outcome", std::string(fast::outcome_name(outcome)) },
         { "slowed", times.slowed },
+        { "waited_frames", times.waited_frames },
+        { "estimated_frames", times.estimated_frames },
     };
 }

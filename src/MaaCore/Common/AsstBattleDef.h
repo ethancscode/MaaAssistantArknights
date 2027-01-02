@@ -543,7 +543,7 @@ struct Action
     int slope_out = 10;                                          // Swipe 结束斜率，×10 整数存储，10 即 1.0
     bool with_pause = false;                                     // Swipe 是否在滑动期间暂停
     bool high_resolution_swipe_fix = false;                      // Swipe 是否启用高分辨率滑动修正
-    asst::fast::FastFields fast;                                 // fast_input 作业的 chain / advance / until
+    asst::fast::FastFields fast; // fast_input 作业的 chain / advance / until / expect_frames
 };
 
 struct BasicInfo
