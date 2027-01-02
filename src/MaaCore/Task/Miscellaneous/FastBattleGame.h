@@ -81,6 +81,7 @@ private:
         Point location;
         std::optional<battle::DeploymentOper> oper; // Deploy: the card
         size_t cards_before = 0;
+        cv::Mat before;                             // Deploy: the screen with nothing selected
         bool tapped = false;                        // Skill and Retreat: the button
         fast::PanelEnd panel = fast::PanelEnd::NotSeen;
     };
@@ -114,8 +115,13 @@ private:
 
     // nullopt if the hotbar could not be read.
     static std::optional<std::vector<battle::DeploymentOper>> find_cards(const cv::Mat& image);
+    // Names the cards whose operators are known.
+    void name_cards(std::vector<battle::DeploymentOper>& cards) const;
     fast::CardState card_state(const cv::Mat& image, const Attempt& attempt) const;
-    // Updates the cards. False if it failed or one of them is unknown.
+    // The same, and looks at the DP if the cards do not tell.
+    fast::CardState card_after_drag(const cv::Mat& image, const Attempt& attempt);
+    std::optional<int> read_dp(const cv::Mat& image);
+    // Updates the cards. False if there are none to be seen.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
     bool select_operator(const Point& location, size_t index);
@@ -157,13 +163,14 @@ private:
     bool m_connection_lost = false; // reconnecting failed
     bool m_does_not_resume = false;
     std::optional<Attempt> m_attempt;
-    int m_until_looks = 0;                    // by matches() for the current until
+    int m_until_looks = 0;          // by matches() for the current until
 
-    Screen m_seen;                            // the last look of m_pause
-    cv::Mat m_kept;                           // an earlier one, to compare
-    cv::Mat m_clean;                          // the last with nothing selected; empty if what is selected is not known
-    std::vector<fast::Pos> m_cards;           // every card, as last seen with nothing selected
-    std::optional<fast::Pos> m_usable_card;   // one that can be selected
-    std::optional<fast::Pos> m_selected_card; // the card selected by select_card()
+    Screen m_seen;                  // the last look of m_pause
+    cv::Mat m_kept;                 // an earlier one, to compare
+    cv::Mat m_clean;                // the last with nothing selected; empty if what is selected is not known
+    std::vector<fast::Pos> m_cards; // every card, as last seen with nothing selected
+    std::vector<battle::DeploymentOper> m_strangers; // the cards among them whose operator is not known
+    std::optional<fast::Pos> m_usable_card;          // one that can be selected
+    std::optional<fast::Pos> m_selected_card;        // the card selected by select_card()
 };
 } // namespace asst

@@ -147,22 +147,20 @@ std::string asst::BattleHelper::name_card(const DeploymentOper& card, const std:
     return best ? best->templ_info.name : std::string();
 }
 
+// 设置干员名与部署位类型（近战/远程）
+void asst::BattleHelper::set_card_name(DeploymentOper& card, const std::string& name)
+{
+    card.name = name;
+    card.location_type = BattleData.get_location_type(card.role, name);
+    card.is_usual_location = battle::get_role_usual_location(card.role) == card.location_type;
+}
+
 bool asst::BattleHelper::update_deployment_(
     std::vector<battle::DeploymentOper>& cur_opers,
     const std::vector<battle::DeploymentOper>& old_deployment_opers,
     const bool analyze_unknown)
 {
     LogTraceFunction;
-
-    // ————————————————————————————————————————
-    // 准备 lambda 函数
-    // ————————————————————————————————————————
-    // 设置干员名与部署位类型（近战/远程）
-    auto set_oper_name = [&](DeploymentOper& oper, const std::string& name) {
-        oper.name = name;
-        oper.location_type = BattleData.get_location_type(oper.role, name);
-        oper.is_usual_location = battle::get_role_usual_location(oper.role) == oper.location_type;
-    };
 
     // ————————————————————————————————————————
     // 初始化变量
@@ -185,7 +183,7 @@ bool asst::BattleHelper::update_deployment_(
                           });
             const auto& result = analyze_oper_with_cache(oper, avatar);
             if (result) {
-                set_oper_name(oper, result->templ_info.name);
+                set_card_name(oper, result->templ_info.name);
                 remove_cooling_from_battlefield(oper);
                 is_analyzed = true;
             }
@@ -194,7 +192,7 @@ bool asst::BattleHelper::update_deployment_(
             // 之前的干员都没匹配上，那就把所有的干员都加进去
             const auto& result2 = analyze_oper_with_cache(oper, AvatarCache.get_avatars(oper.role));
             if (result2) {
-                set_oper_name(oper, result2->templ_info.name);
+                set_card_name(oper, result2->templ_info.name);
                 remove_cooling_from_battlefield(oper);
             }
             else {
@@ -242,7 +240,7 @@ bool asst::BattleHelper::update_deployment_(
                 Log.error("name is empty");
             }
             else {
-                set_oper_name(oper, name);
+                set_card_name(oper, name);
                 remove_cooling_from_battlefield(oper);
 
                 m_cur_deployment_opers[oper.index] = oper;

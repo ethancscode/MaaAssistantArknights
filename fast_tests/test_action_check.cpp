@@ -29,6 +29,40 @@ static int test_failed_reading_is_unknown()
     return 0;
 }
 
+// The scores are from a recorded battle, where the DP marker lay on the card.
+static int test_covered_card()
+{
+    CHECK(covered_card({ { "Bagpipe", 0.47 }, { "Saileach", 0.76 }, { "Closure", 0.2 } }) == 1);
+    CHECK(covered_card({ { "Closure", 0.65 }, { "Saileach", 0.26 } }) == 0);
+    CHECK(covered_card({ { "Tragodia", 0.73 } }) == 0);
+    CHECK(!covered_card({ { "Bagpipe", 0.47 }, { "Closure", 0.25 } })); // nobody known
+    CHECK(!covered_card({}));
+    // Two operators who look alike cannot be told apart, but two pictures of one are fine.
+    CHECK(!covered_card({ { "SilverAsh", 0.76 }, { "Saileach", 0.3 }, { "SilverAsh2", 0.7 } }));
+    CHECK(covered_card({ { "SilverAsh", 0.74 }, { "SilverAsh", 0.76 }, { "Saileach", 0.3 } }) == 1);
+    return 0;
+}
+
+static int test_dp_shows_placement()
+{
+    using enum CardState;
+    // The card of somebody else could not be recognised, but only a deployment costs DP while the game is paused.
+    CHECK(card_after_drag(Unknown, false, 22, 9) == Gone);
+    CHECK(card_after_drag(Unknown, false, 4, -2) == Gone);
+    CHECK(card_after_drag(Unknown, false, 9, 9) == Unknown);
+    CHECK(card_after_drag(Unknown, false, std::nullopt, 9) == Unknown);
+    CHECK(card_after_drag(Unknown, false, 22, std::nullopt) == Unknown);
+    CHECK(card_after_drag(Gone, false, 22, 22) == Gone);
+    // An operator whose card is there was not placed, whatever the DP was read as.
+    CHECK(card_after_drag(There, false, 22, 9) == There);
+
+    // The card of summons stays while some are left.
+    CHECK(card_after_drag(There, true, 22, 9) == Gone);
+    CHECK(card_after_drag(There, true, 0, 0) == There);
+    CHECK(card_after_drag(Gone, true, 0, 0) == Gone);
+    return 0;
+}
+
 static int test_button_worked()
 {
     CHECK(button_worked(true, PanelEnd::ClosedItself));
@@ -56,7 +90,12 @@ static int test_what_to_undo()
 int main()
 {
     int failed = 0;
-    for (auto test : { test_card_state, test_failed_reading_is_unknown, test_button_worked, test_what_to_undo }) {
+    for (auto test : { test_card_state,
+                       test_failed_reading_is_unknown,
+                       test_covered_card,
+                       test_dp_shows_placement,
+                       test_button_worked,
+                       test_what_to_undo }) {
         failed += test() != 0;
     }
     return failed;

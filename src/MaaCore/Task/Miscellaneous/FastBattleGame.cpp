@@ -9,6 +9,7 @@
 
 #include "BattleProcessTask.h"
 #include "Config/GeneralConfig.h"
+#include "Config/Miscellaneous/AvatarCacheManager.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
 #include "Utils/Logger.hpp"
@@ -23,7 +24,8 @@ static constexpr int LookIntervalMs = 16;
 static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
 static constexpr int MaxStepGapMs = 1000;
-static constexpr int UntilMargin = 4; // pixels on each side that the picture may have moved
+static constexpr int UntilMargin = 4;    // pixels on each side that the picture may have moved
+static const std::string Stranger = "?"; // no operator has this name
 
 static asst::fast::Pos to_pos(const asst::Point& point)
 {
@@ -52,27 +54,23 @@ static std::vector<asst::fast::Pos> card_positions(const std::vector<DeploymentO
     return positions;
 }
 
-// name is what the card was recognised as, or empty.
-static asst::fast::CardKind card_kind(const DeploymentOper& card, const std::string& name, const DeploymentOper& wanted)
+static asst::fast::CardKind card_kind(const DeploymentOper& card, const DeploymentOper& wanted)
 {
     // The wanted card could be deployed just before, so it is not on cooldown. Cards that are, such as that of an
     // operator who just retreated, are dark and easily taken for another.
     if (card.role != wanted.role || card.cooling) {
         return asst::fast::CardKind::Other;
     }
-    if (name.empty()) {
+    if (card.name.empty()) {
         return asst::fast::CardKind::Unrecognised;
     }
-    return name == wanted.name ? asst::fast::CardKind::Wanted : asst::fast::CardKind::Other;
+    return card.name == wanted.name ? asst::fast::CardKind::Wanted : asst::fast::CardKind::Other;
 }
 
-// How well until's picture fits near its place, at most 1.
-static double picture_score(const cv::Mat& image, const asst::fast::UntilSpec& until)
+// How well the picture fits anywhere in the area, at most 1.
+static double picture_score(const cv::Mat& image, const asst::Rect& area, const cv::Mat& picture)
 {
-    const cv::Mat picture(until.h, until.w, CV_8UC3, const_cast<uint8_t*>(until.pixels.data()));
-    asst::Matcher matcher(
-        image,
-        asst::Rect(until.x - UntilMargin, until.y - UntilMargin, until.w + 2 * UntilMargin, until.h + 2 * UntilMargin));
+    asst::Matcher matcher(image, area);
     matcher.set_templ(picture);
     matcher.set_method(asst::MatchMethod::Ccoeff);
     // Below its threshold the matcher returns no score, but every score is to be logged.
@@ -80,6 +78,46 @@ static double picture_score(const cv::Mat& image, const asst::fast::UntilSpec& u
     matcher.set_log_tracing(false);
     const auto result = matcher.analyze();
     return result ? result->score : -1.0;
+}
+
+// How well until's picture fits near its place.
+static double until_score(const cv::Mat& image, const asst::fast::UntilSpec& until)
+{
+    const cv::Mat picture(until.h, until.w, CV_8UC3, const_cast<uint8_t*>(until.pixels.data()));
+    const asst::Rect area(
+        until.x - UntilMargin,
+        until.y - UntilMargin,
+        until.w + 2 * UntilMargin,
+        until.h + 2 * UntilMargin);
+    return picture_score(image, area, picture);
+}
+
+// The name and a clean picture of the operator on a card that the DP marker partly hides, or nullopt.
+static std::optional<std::pair<std::string, cv::Mat>>
+    name_covered_card(const DeploymentOper& card, const std::vector<DeploymentOper>& known)
+{
+    // Cards on cooldown have their own rule, and some summons look alike.
+    if (card.cooling || card.role == Role::Drone) {
+        return std::nullopt;
+    }
+    const auto& cached = asst::AvatarCache.get_avatars(card.role);
+    std::vector<std::pair<std::string, cv::Mat>> avatars(cached.begin(), cached.end());
+    for (const auto& oper : known) {
+        if (oper.role == card.role && !oper.name.empty()) {
+            avatars.emplace_back(oper.name, oper.avatar);
+        }
+    }
+    const asst::Rect whole(0, 0, card.avatar.cols, card.avatar.rows);
+    std::vector<asst::fast::AvatarScore> scores;
+    for (const auto& [name, avatar] : avatars) {
+        scores.push_back({ name, picture_score(card.avatar, whole, avatar) });
+    }
+    const auto best = asst::fast::covered_card(scores);
+    if (!best) {
+        return std::nullopt;
+    }
+    LogInfo << __FUNCTION__ << scores[*best].name << scores[*best].score;
+    return avatars[*best];
 }
 
 asst::FastBattleGame::FastBattleGame(BattleProcessTask& task) :
@@ -526,7 +564,7 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
         return false;
     }
 
-    const double score = picture_score(screen->image, until);
+    const double score = until_score(screen->image, until);
     const bool matched = score >= until.threshold;
     LogInfo << __FUNCTION__ << VAR(matched) << VAR(score) << VAR(until.threshold) << VAR(m_until_looks)
             << VAR(selected);
@@ -556,16 +594,54 @@ std::optional<std::vector<DeploymentOper>> asst::FastBattleGame::find_cards(cons
 
 asst::fast::CardState asst::FastBattleGame::card_state(const cv::Mat& image, const Attempt& attempt) const
 {
-    const auto opers = find_cards(image);
+    auto opers = find_cards(image);
     if (!opers) {
         return fast::CardState::Unknown;
     }
+    name_cards(*opers);
     std::vector<fast::CardKind> cards;
-    for (const auto& oper : *opers) {
-        cards.emplace_back(
-            card_kind(oper, BattleProcessTask::name_card(oper, m_task.m_cur_deployment_opers), *attempt.oper));
+    for (auto& oper : *opers) {
+        // Whoever it is, this card was there before, so it is not the wanted one.
+        if (oper.name.empty() && !BattleProcessTask::name_card(oper, m_strangers).empty()) {
+            oper.name = Stranger;
+        }
+        cards.emplace_back(card_kind(oper, *attempt.oper));
     }
     return fast::card_state(cards, attempt.cards_before);
+}
+
+void asst::FastBattleGame::name_cards(std::vector<DeploymentOper>& cards) const
+{
+    const auto& known = m_task.m_cur_deployment_opers;
+    for (auto& card : cards) {
+        if (const auto name = BattleProcessTask::name_card(card, known); !name.empty()) {
+            BattleProcessTask::set_card_name(card, name);
+        }
+        else if (const auto covered = name_covered_card(card, known)) {
+            BattleProcessTask::set_card_name(card, covered->first);
+            card.avatar = covered->second; // so that later cards are not compared with the marker
+        }
+    }
+}
+
+asst::fast::CardState asst::FastBattleGame::card_after_drag(const cv::Mat& image, const Attempt& attempt)
+{
+    const auto state = card_state(image, attempt);
+    if (state == fast::CardState::Gone) {
+        return state; // no need to read the DP
+    }
+    const auto before = read_dp(attempt.before);
+    const auto after = read_dp(image);
+    return fast::card_after_drag(state, attempt.oper->role == Role::Drone, before, after);
+}
+
+std::optional<int> asst::FastBattleGame::read_dp(const cv::Mat& image)
+{
+    if (image.empty() || !m_task.update_cost(image)) {
+        LogWarn << __FUNCTION__ << "| could not read the DP";
+        return std::nullopt;
+    }
+    return m_task.m_cost;
 }
 
 bool asst::FastBattleGame::read_hotbar(const cv::Mat& image)
@@ -576,22 +652,30 @@ bool asst::FastBattleGame::read_hotbar(const cv::Mat& image)
         LogWarn << __FUNCTION__ << "| no hotbar";
         return false;
     }
-    auto& opers = *found;
-    m_cards = card_positions(opers);
-    for (const auto& oper : opers) {
-        if (!oper.cooling) {
-            m_usable_card = to_pos(center_of(oper.rect));
-            break;
-        }
+    m_cards = card_positions(*found);
+    const auto usable = std::ranges::find(*found, false, &DeploymentOper::cooling);
+    if (usable != found->end()) {
+        m_usable_card = to_pos(center_of(usable->rect));
     }
 
-    // Not update_deployment(): for an unknown card it presses pause, which would resume the game here.
-    const auto known = m_task.m_cur_deployment_opers;
-    if (!m_task.update_deployment_(opers, known, false)) {
-        LogWarn << __FUNCTION__ << "| unknown card";
-        m_task.m_cur_deployment_opers = known;
-        return false;
+    // Not update_deployment(): for an unknown card it presses pause, which would resume the game here. Strangers are
+    // kept apart, so that the ordinary code does not know them either and opens their cards to learn their names.
+    name_cards(*found);
+    std::vector<DeploymentOper> known;
+    std::vector<DeploymentOper> strangers;
+    for (auto& card : *found) {
+        if (card.name.empty()) {
+            LogInfo << __FUNCTION__ << "| unknown card" << card.index;
+            card.name = Stranger;
+            strangers.emplace_back(std::move(card));
+        }
+        else {
+            m_task.remove_cooling_from_battlefield(card);
+            known.emplace_back(std::move(card));
+        }
     }
+    m_task.m_cur_deployment_opers = std::move(known);
+    m_strangers = std::move(strangers);
     return true;
 }
 
@@ -610,18 +694,13 @@ bool asst::FastBattleGame::can_run(size_t index)
     if (!clear_selection()) {
         return false;
     }
-    const bool cards_known = read_hotbar(m_clean);
+    const bool cards_seen = read_hotbar(m_clean);
 
     if (action.type == ActionType::Deploy) {
         const auto name = m_task.get_name_from_group(action.role, action.name);
         const auto iter = find_card(name);
-        if (!cards_known || iter == m_task.m_cur_deployment_opers.cend() || !iter->available) {
+        if (!cards_seen || iter == m_task.m_cur_deployment_opers.cend() || !iter->available) {
             LogWarn << __FUNCTION__ << "| cannot be deployed now:" << name.name;
-            return false;
-        }
-        if (iter->role == Role::Drone) {
-            // Its card can stay after a deployment, so the screen would not show whether it worked.
-            LogWarn << __FUNCTION__ << "| summons cannot be deployed in a pause:" << name.name;
             return false;
         }
         return true;
@@ -725,7 +804,7 @@ asst::FastBattleGame::Earlier asst::FastBattleGame::check_attempt(size_t index)
     }
 
     // resume() left the screen from just before the game went on.
-    auto state = card_state(m_clean, attempt);
+    auto state = card_after_drag(m_clean, attempt);
     if (state == fast::CardState::Unknown) {
         state = find_card_running(attempt);
     }
@@ -751,7 +830,7 @@ asst::fast::CardState asst::FastBattleGame::find_card_running(const Attempt& att
         }
         std::vector<fast::CardKind> cards;
         for (const auto& oper : m_task.m_cur_deployment_opers) {
-            cards.emplace_back(card_kind(oper, oper.name, *attempt.oper));
+            cards.emplace_back(card_kind(oper, *attempt.oper));
         }
         const auto state = fast::card_state(cards, attempt.cards_before);
         if (state != fast::CardState::Unknown) {
@@ -787,14 +866,18 @@ bool asst::FastBattleGame::deploy(size_t index)
         steps.insert(steps.end(), turn.begin(), turn.end());
     }
 
-    m_attempt = Attempt { .index = index, .location = location, .oper = oper, .cards_before = m_cards.size() };
+    m_attempt = Attempt { .index = index,
+                          .location = location,
+                          .oper = oper,
+                          .cards_before = m_cards.size(),
+                          .before = m_clean };
     const bool sent = send_action(steps);
     note_input(index);
 
     const auto screen = wait_screen(
         [&](const Screen& s) {
             return s.view.icon == fast::PauseIcon::Paused && !s.view.selected &&
-                   card_state(s.image, *m_attempt) == fast::CardState::Gone;
+                   card_after_drag(s.image, *m_attempt) == fast::CardState::Gone;
         },
         VerifyTimeoutMs);
     if (!screen) {

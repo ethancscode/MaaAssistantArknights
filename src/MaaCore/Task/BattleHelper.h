@@ -57,6 +57,7 @@ protected:
         bool stop_on_unknown);
     // The operator this card fits best, of those in known and all known avatars of its role. Empty if none fits.
     static std::string name_card(const battle::DeploymentOper& card, const std::vector<battle::DeploymentOper>& known);
+    static void set_card_name(battle::DeploymentOper& card, const std::string& name);
     bool update_kills(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
     bool update_cost(const cv::Mat& image, const cv::Mat& image_prev = cv::Mat());
 
