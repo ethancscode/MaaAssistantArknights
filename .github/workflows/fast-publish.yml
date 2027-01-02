@@ -26,6 +26,9 @@ jobs:
         run: |
           run_id="${GITHUB_REF_NAME#fast-build-}"
           [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::the tag must be fast-build-<run id>"; exit 1; }
+          # Runs for pull requests from other forks are listed here too, but they built someone else's code.
+          head_repo=$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq '.head_repository.full_name')
+          [[ "$head_repo" == "$GH_REPO" ]] || { echo "::error::run $run_id built $head_repo, not $GH_REPO"; exit 1; }
           read -r id digest < <(gh api "repos/$GH_REPO/actions/runs/$run_id/artifacts?name=MAA-win-x64" \
             --jq '.artifacts[0] | "\(.id) \(.digest)"')
           gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > MAA-win-x64.zip
