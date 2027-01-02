@@ -21,7 +21,12 @@ If a rule below is broken, the strategy is not loaded, and the log names the act
 - `expect_frames` says about how many game frames after the action before it this one becomes possible. Until shortly before that the game runs at normal speed instead of being stepped. The number never starts the action, and a wrong one costs only time.
 - `cost_changes` on a chained action waits until the DP has changed by at least that much since the action before it was done: up if positive, down if negative. DP also rises by itself, so choose a number that only the expected change reaches in time. On any other action it works as in ordinary strategies.
 
-`advance` and `until` work only on `Deploy`, `Skill` and `Retreat`, chained or not. An action first does `advance`, then `until`, and then waits for its skill or card and for `cost_changes`. That last wait ends at the latest after 900 frames plus `expect_frames`. An action that cannot be done in the pause is done the ordinary way, and the rest of the chain goes on in a new pause.
+`advance` and `until` work only on `Deploy`, `Skill` and `Retreat`, chained or not. When they count from depends on the action:
+
+- A chained action first does `advance`, then `until`, and then waits for its skill or card and for `cost_changes`. That last wait ends at the latest after 900 frames plus `expect_frames`.
+- The first action of a chain, and any action that is not chained, first waits the ordinary way with the game running: for its conditions, `pre_delay`, and its skill or card. Only then is the game paused, and `advance` and then `until` are done.
+
+An action that cannot be done in the pause is done the ordinary way, and the rest of the chain goes on in a new pause.
 
 `until` has these fields:
 
