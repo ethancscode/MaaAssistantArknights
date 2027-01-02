@@ -16,9 +16,9 @@ namespace asst::fast
 // it is waited for that much longer.
 //
 // While the reason is known to be far away the game runs at normal speed, up to ExactWaitFrames before it, which is 2
-// s. Then it is stepped. One frame at a time costs about 0.22 s of real time, or 0.35 s with an operator's panel open,
-// which slows the game. So that is done only for the first 2 s. Two frames at a time cost 0.12 s or 0.26 s per frame,
-// and the action is at most one frame late.
+// s, or closer if the strategy gives the time. Then it is stepped. One frame at a time costs about 0.22 s of real time,
+// or 0.35 s with an operator's panel open, which slows the game. So that is done only for the first 2 s. Two frames at
+// a time cost 0.12 s or 0.26 s per frame, and the action is at most one frame late.
 inline constexpr int MaxWaitFrames = 900;
 inline constexpr int ExactWaitFrames = 60;
 // Skill and Retreat wait with the panel open for this long. Closing it is faster, but opening it again takes the game

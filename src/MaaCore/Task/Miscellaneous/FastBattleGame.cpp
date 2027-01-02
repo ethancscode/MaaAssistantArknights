@@ -12,6 +12,7 @@
 #include "Config/Miscellaneous/AvatarCacheManager.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "FastBattle/DpBar.h"
 #include "Utils/Logger.hpp"
 #include "Vision/Battle/BattlefieldMatcher.h"
 #include "Vision/Matcher.h"
@@ -26,8 +27,14 @@ static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
 static constexpr int MaxStepGapMs = 1000;
 static constexpr int MaxMissedSelects = 30; // in about 20 frames an operator that was just deployed can be selected
+static constexpr int TimedMargin = 10;      // frames left after a timed part, for its error and for opening the panel
 static constexpr int UntilMargin = 4;       // pixels on each side that the picture may have moved
 static const std::string Stranger = "?";    // no operator has this name
+
+static double frames_in(int64_t ms, double speed)
+{
+    return static_cast<double>(ms) * speed * asst::fast::FramesPerSecond / 1000;
+}
 
 static asst::fast::Pos to_pos(const asst::Point& point)
 {
@@ -297,6 +304,7 @@ std::optional<asst::FastBattleGame::Screen>
         return std::nullopt;
     }
     waiter.screen->shown_since = *shown_since;
+    note_bar(*waiter.screen);
     m_pause.result_seen();
     return std::move(waiter.screen);
 }
@@ -375,8 +383,9 @@ std::vector<asst::fast::TouchStep> asst::FastBattleGame::tap(const Point& at) co
     return fast::tap(to_pos(at), Config.get_options().fast_battle.hold_ms);
 }
 
-bool asst::FastBattleGame::send_through_pause(const std::vector<fast::TouchStep>& steps, int gap_ms)
+std::optional<double> asst::FastBattleGame::send_through_pause(const std::vector<fast::TouchStep>& steps, int gap_ms)
 {
+    m_bar_frame.reset();
     const bool sent = send(steps);
     m_pause.pressed_in_pairs(sent);
     const int64_t now = now_ms();
@@ -386,7 +395,12 @@ bool asst::FastBattleGame::send_through_pause(const std::vector<fast::TouchStep>
         m_task.m_game_clock.resume(now - gap_ms);
         m_task.m_game_clock.pause(now);
     }
-    return confirm_paused() && sent;
+    const auto ran_on = confirm_paused();
+    if (ran_on && !sent) {
+        count_ran(*ran_on);
+        return std::nullopt;
+    }
+    return ran_on;
 }
 
 void asst::FastBattleGame::note_input(size_t index)
@@ -396,33 +410,36 @@ void asst::FastBattleGame::note_input(size_t index)
 
 // ———————————————— pause ————————————————
 
-bool asst::FastBattleGame::confirm_paused()
+std::optional<double> asst::FastBattleGame::confirm_paused()
 {
     const int64_t tapped_before = m_pause.last_tap_ms();
-    const bool paused = m_pause.pause();
-    if (paused && m_pause.last_tap_ms() != tapped_before) {
+    if (!m_pause.pause()) {
+        return std::nullopt;
+    }
+    double ran = 0.0;
+    if (m_pause.last_tap_ms() != tapped_before) {
         m_ran_until = m_pause.last_tap_ms();
         if (m_running_since) {
-            count_ran(m_ran_until - *m_running_since, m_task.m_game_slowed ? SlowedSpeed : normal_speed());
+            ran = frames_in(m_ran_until - *m_running_since, m_task.m_game_slowed ? SlowedSpeed : normal_speed());
         }
         if (m_task.m_use_game_clock) {
             m_task.m_game_clock.pause(m_ran_until);
         }
     }
-    if (paused) {
-        m_running_since.reset();
-    }
-    return paused;
+    m_running_since.reset();
+    return ran;
 }
 
 bool asst::FastBattleGame::pause()
 {
     LogTraceFunction;
 
-    if (!confirm_paused()) {
+    const auto ran = confirm_paused();
+    if (!ran) {
         LogWarn << __FUNCTION__ << "| the game did not pause";
         return false;
     }
+    count_ran(*ran);
     if (!clear_selection()) {
         LogWarn << __FUNCTION__ << "| could not clear the selection";
         return false;
@@ -461,6 +478,7 @@ bool asst::FastBattleGame::clear_selection()
 {
     m_clean.release();
     m_at_rest = false;
+    m_bar_frame.reset();
     return m_pause.clear();
 }
 
@@ -475,6 +493,7 @@ void asst::FastBattleGame::cleared()
         m_attempt->panel = fast::PanelEnd::ClosedItself;
     }
     accept_clean(m_seen);
+    note_bar(m_seen);
 }
 
 void asst::FastBattleGame::accept_clean(const Screen& screen)
@@ -573,12 +592,40 @@ bool asst::FastBattleGame::run_frames(int frames, bool slowed)
         }
         const int now = std::min(frames, most);
         const int gap = fast::gap_for_frames(now, speed, options.step_gap_ms);
-        if (!send_through_pause(fast::frame_step(m_pause_button, gap, options.hold_ms), gap)) {
+        const auto ran_on = send_through_pause(fast::frame_step(m_pause_button, gap, options.hold_ms), gap);
+        if (!ran_on) {
             return false;
         }
         count_stepped(now);
+        count_ran(*ran_on);
         frames -= now;
     }
+    return true;
+}
+
+bool asst::FastBattleGame::waits_timed(const Action& action) const
+{
+    return action.fast.expect_frames && !m_task.m_in_speedup; // not measured at 2x speed
+}
+
+bool asst::FastBattleGame::run_timed(int frames)
+{
+    // This also closes the operator's panel and deselects the card, which would slow the game.
+    if (!clean_screen() || stop_requested()) {
+        return false;
+    }
+    const auto bar_before = m_bar_frame;
+    const int gap = fast::timed_gap(frames);
+    const auto steps = fast::frame_step(m_pause_button, gap, Config.get_options().fast_battle.hold_ms);
+    const auto ran_on = send_through_pause(steps, gap);
+    const double expected = frames + ran_on.value_or(0.0);
+    if (!ran_on || !clean_screen()) {
+        count_ran(expected);
+        return false;
+    }
+    count_by_bar(bar_before, m_clean, expected);
+    m_after_timed = true;
+    m_timed_ended = true;
     return true;
 }
 
@@ -593,11 +640,29 @@ void asst::FastBattleGame::count_stepped(int frames)
     m_frames += frames;
 }
 
-void asst::FastBattleGame::count_ran(int64_t ms, double speed)
+void asst::FastBattleGame::count_ran(double frames)
 {
-    const double frames = static_cast<double>(ms) * speed * fast::FramesPerSecond / 1000;
     m_times.ran(frames);
     m_frames += frames;
+}
+
+void asst::FastBattleGame::note_bar(const Screen& screen)
+{
+    const bool paused = screen.view.icon == fast::PauseIcon::Paused;
+    m_bar_frame = paused ? fast::bar_frame(to_picture(screen.image)) : std::nullopt;
+}
+
+void asst::FastBattleGame::count_by_bar(std::optional<int> bar_before, const cv::Mat& image, double expected)
+{
+    const auto frames = fast::frames_by_bar(bar_before, m_bar_frame, read_dp(image), expected);
+    if (frames) {
+        LogInfo << __FUNCTION__ << VAR(*frames) << VAR(expected);
+        count_stepped(*frames);
+        return;
+    }
+    LogWarn << __FUNCTION__ << "| the DP bar does not fit" << VAR(bar_before.value_or(-1))
+            << VAR(m_bar_frame.value_or(-1)) << VAR(expected);
+    count_ran(expected);
 }
 
 void asst::FastBattleGame::note_finished(const Action& action, bool done)
@@ -640,11 +705,13 @@ int asst::FastBattleGame::frames_to_spare(size_t index, int waited)
     const Action& action = m_task.get_combat_data().actions.at(index);
     const auto location = action.type == ActionType::UseSkill ? m_task.find_oper_location(action) : std::nullopt;
     const auto deployed = location ? since_deployed(*location) : std::nullopt;
+    const bool timed = waits_timed(action);
     double left = 0.0;
     bool sure = true;
     if (action.fast.expect_frames) {
         left = *action.fast.expect_frames - m_times.frames();
-        if (!fast::can_run_to_expected(left, deployed)) {
+        // A timed part does not watch the map, so an operator that is landing does not matter.
+        if (!timed && !fast::can_run_to_expected(left, deployed)) {
             return 0;
         }
     }
@@ -672,7 +739,7 @@ int asst::FastBattleGame::frames_to_spare(size_t index, int waited)
             return 0;
         }
     }
-    int frames = fast::stretch_frames(left, sure);
+    int frames = timed ? fast::timed_frames(left, TimedMargin) : fast::stretch_frames(left, sure);
     if (action.type == ActionType::UseSkill && action.timeout_ms >= 0) {
         const int until_timeout = action.timeout_ms / 1000 * fast::FramesPerSecond - waited;
         frames = std::clamp(until_timeout, 0, frames);
@@ -683,7 +750,17 @@ int asst::FastBattleGame::frames_to_spare(size_t index, int waited)
 bool asst::FastBattleGame::run_on(size_t index, int frames)
 {
     LogTraceFunction;
-    LogInfo << __FUNCTION__ << VAR(index) << VAR(frames);
+    const Action& action = m_task.get_combat_data().actions.at(index);
+    const bool timed = waits_timed(action);
+    LogInfo << __FUNCTION__ << VAR(index) << VAR(frames) << VAR(timed);
+
+    m_stepped = 0;
+    m_read_points_at = 0;
+    m_shown = {};
+    m_watch_panel = false;
+    if (timed) {
+        return run_timed(frames);
+    }
 
     struct Running final : fast::IRunningGame
     {
@@ -712,12 +789,8 @@ bool asst::FastBattleGame::run_on(size_t index, int frames)
         bool stop_requested() override { return game.stop_requested(); }
 
         bool lost_control() override { return game.lost_control(); }
-    } running(*this, m_task.get_combat_data().actions.at(index));
+    } running(*this, action);
 
-    m_stepped = 0;
-    m_read_points_at = 0;
-    m_shown = {};
-    m_watch_panel = false;
     // This also closes the operator's panel, which would slow the game.
     if (!resume()) {
         return false;
@@ -862,9 +935,12 @@ bool asst::FastBattleGame::read_hotbar(const cv::Mat& image)
         return false;
     }
     m_cards = card_positions(*found);
-    const auto usable = std::ranges::find(*found, false, &DeploymentOper::cooling);
-    if (usable != found->end()) {
-        m_usable_card = to_pos(center_of(usable->rect));
+    std::vector<bool> cooling;
+    for (const auto& card : *found) {
+        cooling.push_back(card.cooling);
+    }
+    if (const auto usable = fast::card_to_tap(cooling)) {
+        m_usable_card = m_cards.at(*usable);
     }
 
     // Not update_deployment(): for an unknown card it presses pause, which would resume the game here. Strangers are
@@ -1003,9 +1079,12 @@ asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
         m_stepped = 0;
         m_read_points_at = 0;
         m_urgent = true;
+        m_after_timed = false;
+        m_timed_ended = false;
         m_estimate = {};
         m_shown = {};
     }
+    const bool timed_ended = std::exchange(m_timed_ended, false);
     m_select_missed = false;
     if (action.fast.cost_changes != 0 && !m_dp_before) {
         LogWarn << __FUNCTION__ << "| the DP after the action before is not known" << index;
@@ -1021,6 +1100,10 @@ asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
     if (ready != fast::Ready::Yes) {
         LogInfo << __FUNCTION__ << "| not ready" << action.name << VAR(waited) << VAR(m_missed_selects)
                 << "gives up:" << (ready == fast::Ready::Never);
+    }
+    else if (timed_ended) {
+        LogWarn << __FUNCTION__ << "|" << action.name << "was ready earlier than expect_frames"
+                << VAR(m_times.frames()) << VAR(action.fast.expect_frames.value_or(0));
     }
     return ready;
 }
@@ -1079,7 +1162,8 @@ asst::fast::Ready asst::FastBattleGame::can_press(const Action& action, size_t i
 
         const fast::SelectReason reason { .retreat = !is_skill,
                                           .skill_shows_ready = is_skill && m_task.is_skill_ready(*location, m_clean),
-                                          .since_deployed = since_deployed(*location) };
+                                          .since_deployed = since_deployed(*location),
+                                          .after_timed = m_after_timed };
         // While it is stepped, the reason can come any moment.
         m_urgent = m_stepped > 0 || fast::select_is_urgent(reason);
     }
@@ -1308,7 +1392,7 @@ bool asst::FastBattleGame::deploy(size_t index)
 bool asst::FastBattleGame::select_card()
 {
     if (!m_usable_card) {
-        LogInfo << __FUNCTION__ << "| no usable card";
+        LogInfo << __FUNCTION__ << "| no card";
         return false;
     }
     m_selected_card = m_usable_card;
@@ -1360,10 +1444,13 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
     const auto steps = fast::select_step(m_pause_button, target, options.select_gap_ms, options.hold_ms);
     m_selected_card.reset(); // selecting the operator deselects it
     LogInfo << __FUNCTION__ << "| select" << location << VAR(target.x) << VAR(target.y) << VAR(slowed);
-    const bool sent = send_through_pause(steps, options.select_gap_ms);
-    count_ran(options.select_gap_ms, slowed ? SlowedSpeed : normal_speed());
+    const auto bar_before = m_bar_frame;
+    const auto ran_on = send_through_pause(steps, options.select_gap_ms);
+    const double expected =
+        frames_in(options.select_gap_ms, slowed ? SlowedSpeed : normal_speed()) + ran_on.value_or(0.0);
     m_pause.touched();
-    if (!sent) {
+    if (!ran_on) {
+        count_ran(expected);
         return fast::Ready::Never;
     }
 
@@ -1382,8 +1469,10 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
         },
         VerifyTimeoutMs);
     if (!screen) {
+        count_ran(expected);
         return fast::Ready::Never;
     }
+    count_by_bar(bar_before, screen->image, expected);
     if (result_of(*screen) == fast::TapResult::Worked) {
         m_panel = *screen;
         m_task.note_game_slowed(true);

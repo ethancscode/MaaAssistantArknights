@@ -114,7 +114,9 @@ private:
     // A screen for which wanted holds once the camera rests, or nullopt if it does not come in time.
     std::optional<Screen> wait_screen(const std::function<bool(const Screen&)>& wanted, int timeout_ms);
 
-    bool confirm_paused();
+    // Pauses the game if it is not. Returns how many frames ran since m_running_since if that took a tap, which the
+    // caller has to count, or nullopt if it did not pause.
+    std::optional<double> confirm_paused();
     // Closes the direction wheel and deselects cards and operators. m_clean then holds the screen, or is empty if
     // it failed.
     bool clear_selection();
@@ -131,6 +133,8 @@ private:
     // The same, and looks at the DP if the cards do not tell.
     fast::CardState card_after_drag(const cv::Mat& image, const Attempt& attempt);
     std::optional<int> read_dp(const cv::Mat& image);
+    // Keeps the DP bar of this screen, which rests in the pause.
+    void note_bar(const Screen& screen);
     // Updates the cards. False if there are none to be seen.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
@@ -138,11 +142,19 @@ private:
     // Lets the paused game run for that long.
     bool run_frames(int frames, bool slowed);
 
+    // Whether this action's wait runs in timed parts.
+    bool waits_timed(const battle::copilot::Action& action) const;
+    // Lets the paused game run for that long at normal speed, in one touch command, and ends with nothing selected.
+    bool run_timed(int frames);
+
     // 1 or 2, with nothing selected.
     double normal_speed() const;
     // Every game frame that passes in a chain is counted by one of these.
     void count_stepped(int frames);
-    void count_ran(int64_t ms, double speed);
+    void count_ran(double frames);
+    // Counts what passed between bar_before and m_bar_frame, or expected if the bar does not tell. image is the screen
+    // m_bar_frame was read from.
+    void count_by_bar(std::optional<int> bar_before, const cv::Mat& image, double expected);
     // The action was done, or given up. The next one's frames count from now on.
     void note_finished(const battle::copilot::Action& action, bool done);
 
@@ -182,8 +194,9 @@ private:
     bool send(const std::vector<fast::TouchStep>& steps);
     // For touches that can select something or open the wheel.
     bool send_action(const std::vector<fast::TouchStep>& steps);
-    // Sends a sequence that lets the game run for gap_ms and pauses it again.
-    bool send_through_pause(const std::vector<fast::TouchStep>& steps, int gap_ms);
+    // Sends a sequence that lets the game run for gap_ms and pauses it again. The caller counts the frames of the gap,
+    // and the result: those that ran after it because the last tap was missed. nullopt if it failed.
+    std::optional<double> send_through_pause(const std::vector<fast::TouchStep>& steps, int gap_ms);
     std::vector<fast::TouchStep> tap(const Point& at) const;
     void note_input(size_t index);
     int since_start(int64_t at) const;
@@ -212,6 +225,8 @@ private:
     int m_stepped = 0;              // by wait_step() for this action, since the game last ran at normal speed
     int m_read_points_at = 0;       // m_stepped when the missing points are to be read next
     bool m_urgent = false;          // how to select this action's operator
+    bool m_after_timed = false;     // a timed part has run for this action
+    bool m_timed_ended = false;     // and can_run() has not looked since
     fast::WaitEstimate m_estimate;  // for this action
     fast::ConfirmedReading m_shown; // for m_estimate
 
@@ -220,10 +235,11 @@ private:
     cv::Mat m_clean;                // the last with nothing selected; empty if what is selected is not known
     int64_t m_clean_at = 0;         // when it was taken
     bool m_at_rest = false;         // m_clean still shows the game: nothing was touched since
+    std::optional<int> m_bar_frame; // the DP bar now, in the pause; empty if no screen since the last frame showed it
     std::optional<Screen> m_panel;  // the last screen with the panel of this action's operator open, if it still is
     std::vector<fast::Pos> m_cards; // every card, as last seen with nothing selected
     std::vector<battle::DeploymentOper> m_strangers; // the cards among them whose operator is not known
-    std::optional<fast::Pos> m_usable_card;          // one that can be selected
+    std::optional<fast::Pos> m_usable_card;          // the one to tap to slow the game, if there is any
     std::optional<fast::Pos> m_selected_card;        // the card selected by select_card()
 };
 } // namespace asst

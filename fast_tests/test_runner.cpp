@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "../src/MaaCore/FastBattle/ChainRunner.h"
+#include "../src/MaaCore/FastBattle/Stretch.h"
 #include "check.h"
 
 using namespace asst::fast;
@@ -289,6 +290,146 @@ static int test_runs_on_while_far_off()
     expected.ready_on = 1'000'000;
     CHECK(run(expected, fields) == Outcomes { Chained, FellBack });
     CHECK(expected.seen_waited.back() == MaxWaitFrames + 2000);
+    return 0;
+}
+
+// An action that needs an operator's panel, expected after 100 frames. The frames pass as in the real game: in timed
+// parts, while the panel opens, and in steps.
+struct TimedGame : FakeGame
+{
+    static constexpr int Expected = 100;
+    static constexpr int Margin = 10;
+
+    int ready_at = Expected;
+    int panel_frames = 1; // for each tap on the operator
+    int missed_taps = 0;  // the first ones open no panel
+    int frame = 0;
+    int stepped = 0;
+    int taps = 0;
+    int acted_at = -1;
+    bool panel = false;
+    bool tap_missed = false;
+
+    Ready can_run(size_t index, int waited) override
+    {
+        FakeGame::can_run(index, waited);
+        tap_missed = false;
+        if (!panel && frame < ready_at && frames_to_spare(index, waited) > 0) {
+            return Ready::NotYet; // the map shows that it is too early for the panel
+        }
+        if (!panel) {
+            frame += panel_frames;
+            tap_missed = ++taps <= missed_taps;
+            panel = !tap_missed;
+        }
+        return panel && frame >= ready_at ? Ready::Yes : Ready::NotYet;
+    }
+
+    int frames_to_spare(size_t, int) override { return tap_missed ? 0 : timed_frames(Expected - frame, Margin); }
+
+    bool run_on(size_t index, int frames) override
+    {
+        panel = false;
+        frame += frames;
+        return FakeGame::run_on(index, frames);
+    }
+
+    bool wait_step(int frames) override
+    {
+        if (!tap_missed) { // else the next tap lets the game run
+            frame += frames;
+            stepped += frames;
+        }
+        return FakeGame::wait_step(frames);
+    }
+
+    bool run_paused(size_t index) override
+    {
+        acted_at = frame;
+        return FakeGame::run_paused(index);
+    }
+};
+
+static Outcomes run_timed(TimedGame& game)
+{
+    auto fields = plain(1);
+    fields[0].expect_frames = TimedGame::Expected;
+    return run(game, fields);
+}
+
+static const Calls NoStep { "pause", "can_run 0", "run on 0 for 90", "can_run 0", "paused 0", "resume" };
+
+static int test_ready_when_the_timed_part_ends()
+{
+    TimedGame game;
+    game.ready_at = 90;
+    game.panel_frames = 0;
+    CHECK(run_timed(game) == Outcomes { Chained });
+    CHECK(saw(game, NoStep));
+    CHECK(game.acted_at == 90);
+    return 0;
+}
+
+static int test_ready_while_the_panel_opens()
+{
+    TimedGame game;
+    game.ready_at = 91;
+    game.panel_frames = 2;
+    CHECK(run_timed(game) == Outcomes { Chained });
+    CHECK(saw(game, NoStep));
+    CHECK(game.acted_at == 92);
+    return 0;
+}
+
+static int test_ready_after_a_missed_tap()
+{
+    TimedGame game;
+    game.ready_at = 92;
+    game.panel_frames = 3;
+    game.missed_taps = 1;
+    CHECK(run_timed(game) == Outcomes { Chained });
+    CHECK(
+        saw(game,
+            { "pause", "can_run 0", "run on 0 for 90", "can_run 0", "wait 1", "can_run 0", "paused 0", "resume" }));
+    CHECK(game.taps == 2);
+    CHECK(game.stepped == 0);
+    CHECK(game.acted_at == 96);
+    return 0;
+}
+
+static int test_ready_on_time()
+{
+    TimedGame game;
+    CHECK(run_timed(game) == Outcomes { Chained });
+    CHECK(!game.misused);
+    CHECK(game.stepped == 9);
+    CHECK(game.acted_at == 100);
+    return 0;
+}
+
+static int test_ready_later_than_expected()
+{
+    TimedGame game;
+    game.ready_at = 120;
+    CHECK(run_timed(game) == Outcomes { Chained });
+    CHECK(!game.misused);
+    CHECK(game.taps == 1);
+    CHECK(game.acted_at == 120);
+    return 0;
+}
+
+static int test_stop_in_a_timed_part()
+{
+    for (bool noticed : { true, false }) {
+        TimedGame game;
+        game.stop_on = { "run on 0 for 90" };
+        if (noticed) {
+            game.fails = { { "run on 0 for 90" } };
+        }
+        CHECK(run_timed(game) == Outcomes { NotRun });
+        CHECK(saw(game, { "pause", "can_run 0", "run on 0 for 90", "resume" }));
+        CHECK(!game.paused);
+    }
     return 0;
 }
 
@@ -977,6 +1118,12 @@ int main()
                        test_waits_until_ready,
                        test_wait_has_a_limit,
                        test_runs_on_while_far_off,
+                       test_ready_when_the_timed_part_ends,
+                       test_ready_while_the_panel_opens,
+                       test_ready_after_a_missed_tap,
+                       test_ready_on_time,
+                       test_ready_later_than_expected,
+                       test_stop_in_a_timed_part,
                        test_run_on_is_cut_short,
                        test_wait_is_cut_short,
                        test_when_dp_is_read,

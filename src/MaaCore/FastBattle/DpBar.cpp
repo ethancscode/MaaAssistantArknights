@@ -54,4 +54,15 @@ std::optional<int> frames_passed(int before, int after, double expected)
     }
     return static_cast<int>(frames);
 }
+
+std::optional<int>
+    frames_by_bar(std::optional<int> before, std::optional<int> after, std::optional<int> dp, double expected)
+{
+    static constexpr int FullDp = 99;
+
+    if (!before || !after || dp == FullDp) {
+        return std::nullopt;
+    }
+    return frames_passed(*before, *after, expected);
+}
 } // namespace asst::fast

@@ -101,10 +101,22 @@ static int test_frames_passed()
     return 0;
 }
 
+static int test_frames_by_bar()
+{
+    CHECK(frames_by_bar(10, 12, 98, 90) == 92);
+    CHECK(frames_by_bar(10, 12, std::nullopt, 90) == 92);
+    // At 99 the bar stands still, which looks like 90 frames here.
+    CHECK(!frames_by_bar(10, 10, 99, 95));
+    CHECK(!frames_by_bar(std::nullopt, 12, 50, 90));
+    CHECK(!frames_by_bar(10, std::nullopt, 50, 90));
+    CHECK(!frames_by_bar(10, 25, 50, 90));
+    return 0;
+}
+
 int main()
 {
     int failed = 0;
-    for (auto test : { test_bar_frame, test_not_a_bar, test_lit_pixels, test_frames_passed }) {
+    for (auto test : { test_bar_frame, test_not_a_bar, test_lit_pixels, test_frames_passed, test_frames_by_bar }) {
         failed += test() != 0;
     }
     return failed;
