@@ -36,8 +36,8 @@
             "stepGapMs_Doc": "一倍速下前进一帧时，取消暂停到再次暂停的间隔",
             "selectGapMs": 100,
             "selectGapMs_Doc": "暂停中选中场上干员时，取消暂停到再次暂停的间隔",
-            "dragMs": 150,
-            "dragMs_Doc": "将干员拖动到场上的时长",
+            "dragMs": 600,
+            "dragMs_Doc": "将干员拖动到场上的时长。仅在暂停中拖动，不消耗游戏帧；过快时画面跟不上手指，松手时干员仍在途经的格子上",
             "resumeRetryMs": 500,
             "resumeRetryMs_Doc": "点击暂停按钮后画面仍未变化时，再次点击前的等待时长"
         },

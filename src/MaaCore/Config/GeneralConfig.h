@@ -36,7 +36,7 @@ struct FastBattleConf
     int hold_ms = 30;
     int step_gap_ms = 34;
     int select_gap_ms = 100;
-    int drag_ms = 150;
+    int drag_ms = 600;
     int resume_retry_ms = 500;
 };
 
