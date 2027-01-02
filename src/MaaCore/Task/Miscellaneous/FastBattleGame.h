@@ -71,6 +71,7 @@ private:
         cv::Mat image;
         fast::PauseView view;
         int64_t taken_at = 0;
+        int64_t shown_since = 0; // wait_screen(): when the first screenshot was taken that showed what it waited for
     };
 
     // The last action done in the pause, for the case that its success was not seen.

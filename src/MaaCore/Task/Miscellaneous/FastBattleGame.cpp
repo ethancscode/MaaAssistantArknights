@@ -244,9 +244,11 @@ std::optional<asst::FastBattleGame::Screen>
         bool lost_control() override { return game.lost_control(); }
     } waiter(*this, wanted);
 
-    if (!fast::wait_until_still(waiter, timeout_ms)) {
+    const auto shown_since = fast::wait_until_still(waiter, timeout_ms);
+    if (!shown_since) {
         return std::nullopt;
     }
+    waiter.screen->shown_since = *shown_since;
     m_pause.result_seen();
     return std::move(waiter.screen);
 }
@@ -529,7 +531,8 @@ bool asst::FastBattleGame::matches(const fast::UntilSpec& until)
     LogInfo << __FUNCTION__ << VAR(matched) << VAR(score) << VAR(until.threshold) << VAR(m_until_looks)
             << VAR(selected);
     if (matched) {
-        note_trigger(screen->taken_at);
+        // The screenshots after the first only confirmed that the camera rests.
+        note_trigger(screen->shown_since);
         m_until_looks = 0;
     }
     return matched;

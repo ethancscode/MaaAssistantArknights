@@ -26,17 +26,19 @@ bool RestCheck::rests(IRestScreen& screen, int64_t now_ms)
     return false;
 }
 
-bool wait_until_still(IWaitScreen& screen, int timeout_ms)
+std::optional<int64_t> wait_until_still(IWaitScreen& screen, int timeout_ms)
 {
     int64_t start = screen.now_ms();
     bool reconnected = false;
+    std::optional<int64_t> wanted_since;
     RestCheck rest;
 
     // Stop ends it before the next look: one more could take seconds.
     while (!screen.stop_requested()) {
+        const int64_t looked_at = screen.now_ms();
         const auto look = screen.look();
         if (!screen.in_battle() || screen.lost_control()) {
-            return false;
+            return std::nullopt;
         }
         // Once only: a wait that can start again and again may never end.
         if (look.taken && look.reconnect_ms > 0 && !reconnected) {
@@ -47,15 +49,20 @@ bool wait_until_still(IWaitScreen& screen, int timeout_ms)
         const int64_t now = screen.now_ms();
         if (!look.wanted) {
             rest.restart();
+            wanted_since.reset();
             if (now - start >= timeout_ms) {
-                return false;
+                return std::nullopt;
             }
+            continue;
+        }
+        if (!wanted_since) {
+            wanted_since = looked_at;
         }
         // While it is wanted, RestCheck ends the wait, so that slow looks get their second one.
-        else if (rest.rests(screen, now)) {
-            return true;
+        if (rest.rests(screen, now)) {
+            return wanted_since;
         }
     }
-    return false;
+    return std::nullopt;
 }
 } // namespace asst::fast

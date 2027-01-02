@@ -47,8 +47,9 @@ public:
     virtual bool lost_control() = 0;
 };
 
-// True once the wanted screen shows and the camera rests. Gives up at the end of the battle, when control is lost,
-// on Stop, and if a look later than timeout_ms does not show it. The first successful reconnect does not count.
+// Waits until the wanted screen shows and the camera rests. Returns when the first look began that showed it, of those
+// that went on showing it. nullopt at the end of the battle, when control is lost, on Stop, and if a look later than
+// timeout_ms does not show it. The first successful reconnect does not count.
 // Takes at most 600 ms and two looks more than that.
-bool wait_until_still(IWaitScreen& screen, int timeout_ms);
+std::optional<int64_t> wait_until_still(IWaitScreen& screen, int timeout_ms);
 } // namespace asst::fast

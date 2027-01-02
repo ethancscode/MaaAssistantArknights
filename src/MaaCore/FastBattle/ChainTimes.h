@@ -12,14 +12,17 @@
 namespace asst::fast
 {
 // Real times, and one game time, in milliseconds. -1 is unknown or never.
+//
+// An action tried in the pause keeps its times from there if it turns out to have worked, even when that was only found
+// out after the game was resumed. One that is done again the ordinary way has no unpaused_at and resumed_at.
 struct ActionTimes
 {
-    int64_t trigger_at = -1;
-    int64_t input_at = -1;
+    int64_t trigger_at = -1;  // it could start: its conditions were first seen met, or the action before it seen done
+    int64_t input_at = -1;    // its touches were sent
     int input_game_ms = -1;   // the game's clock at input_at
-    int64_t unpaused_at = -1; // the tap that resumed the game was sent
-    int64_t resumed_at = -1;  // the game was seen running
-    bool slowed = false;
+    int64_t unpaused_at = -1; // the tap was sent that resumed the game after the chain
+    int64_t resumed_at = -1;  // the game was seen running after the chain
+    bool slowed = false;      // its operator was selected while a card slowed the game
 
     bool operator==(const ActionTimes&) const = default;
 };

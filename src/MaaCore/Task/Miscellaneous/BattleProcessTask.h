@@ -64,7 +64,8 @@ protected:
     void run_fast_actions(FastBattleGame& game);
     void run_fast_chain(FastBattleGame& game, fast::ChainRange range, const std::vector<fast::FastFields>& fields);
     // Waits until the skill is ready or its timeout is over. Returns when the screenshot that ended the wait was taken,
-    // or nullopt if the battle ended or Stop was pressed.
+    // or nullopt if the battle ended or Stop was pressed. Does not wait, and returns the time of the call, in bullet
+    // time and if the operator is not on the field.
     std::optional<int64_t> wait_skill_ready(const battle::copilot::Action& action);
     std::optional<Point> find_oper_location(const battle::copilot::Action& action);
 

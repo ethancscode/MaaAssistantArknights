@@ -11,6 +11,7 @@ struct FakeScreen : IWaitScreen
     int64_t now = 0;
     int look_ms = 20;
     int64_t shows_at = Never;   // the wanted screen
+    int64_t hidden_at = Never;  // one look at this time does not show it
     int64_t rests_at = 0;       // the camera
     int64_t fails_from = Never; // screenshots
     int64_t stop_at = Never;
@@ -32,7 +33,7 @@ struct FakeScreen : IWaitScreen
             result.reconnect_ms = reconnect_ms;
         }
         result.taken = now < fails_from;
-        result.wanted = result.taken && now >= shows_at;
+        result.wanted = result.taken && now >= shows_at && now != hidden_at;
         return result;
     }
 
@@ -68,6 +69,26 @@ static int test_shows()
 
     FakeScreen never;
     CHECK(!wait_until_still(never, Timeout) && never.now >= Timeout && never.now <= Timeout + 20);
+    return 0;
+}
+
+// What is waited for was there from the first look that shows it, not from the one that confirms it.
+static int test_when_it_first_showed()
+{
+    FakeScreen screen; // each look takes 20 ms
+    screen.shows_at = 300;
+    CHECK(wait_until_still(screen, Timeout) == 280);
+
+    FakeScreen slow;
+    slow.look_ms = 200;
+    slow.shows_at = 500;
+    CHECK(wait_until_still(slow, Timeout) == 400 && slow.now == 800);
+
+    FakeScreen flickers; // a look in between did not show it
+    flickers.look_ms = 50;
+    flickers.hidden_at = 100;
+    flickers.shows_at = 50;
+    CHECK(wait_until_still(flickers, Timeout) == 100);
     return 0;
 }
 
@@ -150,7 +171,12 @@ static int test_gives_up()
 int main()
 {
     int failed = 0;
-    for (auto test : { test_shows, test_slow_looks, test_failing_looks, test_reconnect, test_gives_up }) {
+    for (auto test : { test_shows,
+                       test_when_it_first_showed,
+                       test_slow_looks,
+                       test_failing_looks,
+                       test_reconnect,
+                       test_gives_up }) {
         failed += test() != 0;
     }
     return failed;
