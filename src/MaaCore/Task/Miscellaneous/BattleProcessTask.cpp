@@ -52,6 +52,12 @@ bool asst::BattleProcessTask::_run()
         Log.error("update deployment failed");
         return false;
     }
+    if (get_combat_data().fast_input) {
+        // This object plays every battle of a list, and clear() keeps the speed of the one before. Waits and the game
+        // clock need the real one.
+        m_in_speedup = check_in_speedup();
+        LogInfo << __FUNCTION__ << "| speed at the start" << VAR(m_in_speedup);
+    }
 
     to_group();
 
