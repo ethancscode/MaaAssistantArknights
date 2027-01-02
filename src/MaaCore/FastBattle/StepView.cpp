@@ -5,11 +5,12 @@
 
 namespace asst::fast
 {
-// The panel on 1280x720. It takes taps further to the right than it is drawn: of the taps on operators below Top, those
-// at x = 425 to 478, 523 and 535 (30 of 30) did nothing, those at 539 and 546 worked. Above Top it is only a shadow
-// that lets taps through.
+// The panel on 1280x720. It takes taps further to the right than it is drawn: of the taps on operators below y = 375,
+// those at x = 425 to 478, 523 and 535 (30 of 30) did nothing, those at 539 and 546 worked. Higher up, taps at x = 345
+// to 352 and y = 330 to 367 did nothing either, and taps at y = 268 and 271 worked. So it is taken to start at the top
+// of its blue health bar, y = 328, with the same right edge, which was not measured there.
 static constexpr int PanelRight = 539;
-static constexpr int PanelTop = 375;
+static constexpr int PanelTop = 328;
 
 bool under_card_panel(Pos at)
 {

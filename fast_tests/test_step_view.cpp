@@ -49,6 +49,13 @@ static int test_under_card_panel()
     for (const Pos worked : { Pos { 539, 439 }, Pos { 546, 419 }, Pos { 358, 268 } }) {
         CHECK(!under_card_panel(worked));
     }
+    // Higher up, on an operator on (1,3), and two taps that worked.
+    for (const Pos ignored : { Pos { 352, 330 }, Pos { 345, 345 }, Pos { 352, 347 }, Pos { 352, 367 } }) {
+        CHECK(under_card_panel(ignored));
+    }
+    for (const Pos worked : { Pos { 544, 271 }, Pos { 358, 268 } }) {
+        CHECK(!under_card_panel(worked));
+    }
     return 0;
 }
 
@@ -74,6 +81,9 @@ static int test_card_view_target()
     CHECK(is_at(card_view_target(at_3_4, at_2_4, std::nullopt), 549, 434));
     CHECK(is_at(card_view_target(at_3_4, std::nullopt, at_4_4), 549, 434));
     CHECK(!card_view_target(at_3_4, std::nullopt, std::nullopt));
+
+    // Higher up the panel covers the tile of (1,3) too, and no part of it is free.
+    CHECK(!card_view_target({ 352, 367 }, Pos { 256, 367 }, Pos { 448, 367 }));
 
     // Free, but too close to the next tile: that one begins at 560.
     CHECK(is_at(card_view_target({ 520, 435 }, Pos { 440, 435 }, Pos { 600, 435 }), 549, 435));
