@@ -4,7 +4,7 @@ With `"fast_input": true` a strategy plays several actions in one pause and lets
 
 ## Fields
 
-If a rule below is broken, the strategy is not loaded, and the log names the action and the rule. Actions are counted from 0.
+If a rule below is broken, the strategy is not loaded, and the log names the action and the rule. Actions are counted from 0. Whole numbers are written without a decimal point: `6.0`, `"6"` and `null` are refused.
 
 | Field | Where | Type and limits | Default |
 | --- | --- | --- | --- |

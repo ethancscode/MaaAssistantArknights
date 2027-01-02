@@ -90,8 +90,13 @@ static std::optional<std::string> parse_until(const json::value& json, asst::fas
 
 // Reads an action's chain, advance, until and expect_frames. On failure returns the reason.
 // Only the types are checked here; the rules are in asst::fast::validate_fast.
-static std::optional<std::string> parse_fast_fields(const json::value& json, asst::fast::FastFields& fast)
+static std::optional<std::string>
+    parse_fast_fields(const json::value& json, bool fast_input, asst::fast::FastFields& fast)
 {
+    // parse_actions reads any other type as 0, and then a chained action would not wait. Ordinary strategies keep that.
+    if (fast_input && json.contains("cost_changes") && !json.at("cost_changes").is<int>()) {
+        return "cost_changes must be an integer, written without quotes or a decimal point";
+    }
     if (json.contains("chain")) {
         if (!json.at("chain").is_boolean()) {
             return "chain must be true or false";
@@ -437,7 +442,7 @@ std::optional<std::vector<asst::battle::copilot::Action>>
         };
 
         auto& fast_view = fast_views.emplace_back();
-        if (auto error = parse_fast_fields(action_info, fast_view.fast)) {
+        if (auto error = parse_fast_fields(action_info, fast_input, fast_view.fast)) {
             LogError << __FUNCTION__ << "| action" << fast_views.size() - 1 << ":" << *error;
             return std::nullopt;
         }
