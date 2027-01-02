@@ -87,7 +87,7 @@ Choose a small area with clear detail that looks like this only at the right mom
 
 - Only minitouch on MuMu at 30 fps and 1x was measured. At 2x, `expect_frames` is less exact: the game is stepped from about 2 s before the number.
 - When a battle starts, MAA reads from the screen whether it runs at 2x. On the EN client this was checked only at 1x.
-- The touch mode must be able to send timed touches. ADB Input and PlayTools cannot: the log says so, and the strategy runs the ordinary way, without `advance` and `until`.
+- The touch mode must be able to send timed touches. ADB Input, MaaFwAdb and PlayTools cannot: the log says so, and the strategy runs the ordinary way, without `advance` and `until`.
 - A pause by hand is undone.
 - If a story dialog covers the pause button after Stop, the game can stay paused.
 - After `BulletTime`, a `Skill` or `Retreat` needs a `name` or a `location`. Without them, its whole chain runs the ordinary way and ignores `advance`, `until` and `chain`.

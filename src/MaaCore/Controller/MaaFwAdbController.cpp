@@ -322,7 +322,8 @@ bool MaaFwAdbController::press_esc()
 ControlFeat::Feat MaaFwAdbController::support_features() const noexcept
 {
     // swipe 只把起止点与时长交给 MaaAdbControlUnit，extra_swipe、slope、with_pause 不会生效
-    return ControlFeat::PRECISE_SWIPE | ControlFeat::TIMED_TOUCH;
+    // No TIMED_TOUCH: the unit is created with MaaAdbInputMethod::AdbShell, whose touch down, move and up always fail.
+    return ControlFeat::PRECISE_SWIPE;
 }
 
 std::pair<int, int> MaaFwAdbController::get_screen_res() const noexcept
