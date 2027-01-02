@@ -246,7 +246,7 @@ public class CopilotModel : CopilotBase
         /// as that action is seen done and before the game goes on, so its own cost is already paid. The game is then
         /// stepped until the DP is higher by at least this much, or lower if negative. DP also rises by itself, usually
         /// by 1 a second, and through other skills, so choose a number that only the expected change reaches in time,
-        /// such as half of a refund. After 30 s of game time the action runs the ordinary way.
+        /// such as half of a refund. After 30 s of game time, plus expect_frames, the action runs the ordinary way.
         /// </summary>
         [JsonProperty("cost_changes")]
         public int CostChanges { get; set; }
@@ -426,10 +426,12 @@ public class CopilotModel : CopilotBase
         /// <summary>
         /// Gets or sets about how many game frames (30 a second) after the action before it was done this action's
         /// reason comes: its skill is ready, its card can be deployed or cost_changes is reached. Optional, 1 to 18000.
-        /// Needs fast_input and chain. The game runs at normal speed until 2 s before that, and then frame by frame.
-        /// The action still waits for its reason, whether that comes earlier or later. Without this the wait is
-        /// estimated from the skill points or DP still missing, and one for cost_changes goes frame by frame. The
-        /// report of a run gives waited_frames for every chained action, which is the number to put here.
+        /// Needs fast_input and chain. The game runs at normal speed until 10 frames before that, or 2 s at 2x speed,
+        /// and then frame by frame. The action still waits for its reason, whether that comes earlier or later.
+        /// Guess slightly low: too low costs a few more steps, but before the number is reached the reason is looked
+        /// for only after each run of up to 150 frames, so too high can make the action that much late. Without this
+        /// the wait is estimated from the skill points or DP still missing, and one for cost_changes goes frame by
+        /// frame. The report of a run gives waited_frames for every chained action, a good number to start from.
         /// </summary>
         [JsonProperty("expect_frames")]
         public int? ExpectFrames { get; set; }

@@ -6,9 +6,10 @@
 namespace asst::fast
 {
 // The panel on 1280x720. It takes taps further to the right than it is drawn: of the taps on operators below y = 375,
-// those at x = 425 to 478, 523 and 535 (30 of 30) did nothing, those at 539 and 546 worked. Higher up, taps at x = 345
+// those at x = 425 to 478, 523 and 535 (30 of 30) did nothing, those at 539 and 546 worked. Higher up, taps at x = 335
 // to 352 and y = 330 to 367 did nothing either, and taps at y = 268 and 271 worked. So it is taken to start at the top
-// of its blue health bar, y = 328, with the same right edge, which was not measured there.
+// of its blue health bar, y = 328, with the same right edge, which was not measured there. Two taps above that, at
+// (345, 312) and (352, 322), did nothing either. Why is not known: they may have been off the operator's tile.
 static constexpr int PanelRight = 539;
 static constexpr int PanelTop = 328;
 
