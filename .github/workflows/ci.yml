@@ -118,7 +118,8 @@ jobs:
     needs: meta
     strategy:
       matrix:
-        arch: [arm64, x64]
+        # fast-ci-* tags (fast-build.yml) need only the x64 build; the other platforms are skipped for them
+        arch: ${{ fromJSON(startsWith(github.ref, 'refs/tags/fast-ci-') && '["x64"]' || '["arm64", "x64"]') }}
       fail-fast: false
     runs-on: windows-2025-vs2026
 
@@ -265,6 +266,7 @@ jobs:
   ubuntu:
     name: Build for Ubuntu (${{ matrix.arch }})
     needs: meta
+    if: ${{ !startsWith(github.ref, 'refs/tags/fast-ci-') }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -384,6 +386,7 @@ jobs:
   android:
     name: Build for Android (${{ matrix.arch }})
     needs: meta
+    if: ${{ !startsWith(github.ref, 'refs/tags/fast-ci-') }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -460,6 +463,7 @@ jobs:
   macOS-Core:
     name: Build Core for macOS (${{ matrix.arch }})
     needs: meta
+    if: ${{ !startsWith(github.ref, 'refs/tags/fast-ci-') }}
     runs-on: macos-26
     strategy:
       matrix:
