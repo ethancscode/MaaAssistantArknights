@@ -62,8 +62,8 @@ static std::optional<std::string>
         if (!fast.chain) {
             return "expect_frames needs \"chain\": true, because it counts from the action before";
         }
-        if (*fast.expect_frames < 1) {
-            return "expect_frames must be at least 1";
+        if (*fast.expect_frames < 1 || *fast.expect_frames > MaxExpectFrames) {
+            return "expect_frames must be from 1 to " + std::to_string(MaxExpectFrames);
         }
     }
     if (fast.chain) {

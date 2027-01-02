@@ -425,7 +425,7 @@ public class CopilotModel : CopilotBase
 
         /// <summary>
         /// Gets or sets about how many game frames (30 a second) after the action before it was done this action's
-        /// reason comes: its skill is ready, its card can be deployed or cost_changes is reached. Optional, at least 1.
+        /// reason comes: its skill is ready, its card can be deployed or cost_changes is reached. Optional, 1 to 18000.
         /// Needs fast_input and chain. The game runs at normal speed until 2 s before that, and then frame by frame.
         /// The action still waits for its reason, whether that comes earlier or later. Without this the wait is
         /// estimated from the skill points or DP still missing, and one for cost_changes goes frame by frame. The

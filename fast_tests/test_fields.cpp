@@ -108,7 +108,9 @@ static int test_expect_frames()
     CHECK(!validate_fast(true, chain));
     CHECK(fails_at(validate_fast(false, chain), 1));
 
-    for (int frames : { 0, -5 }) {
+    chain[2].fast.expect_frames = MaxExpectFrames;
+    CHECK(!validate_fast(true, chain));
+    for (int frames : { 0, -5, MaxExpectFrames + 1, 2'147'483'647 }) {
         chain[2].fast.expect_frames = frames;
         CHECK(fails_at(validate_fast(true, chain), 2));
     }

@@ -25,6 +25,9 @@ struct UntilSpec
     bool operator==(const UntilSpec&) const = default;
 };
 
+// 10 minutes, which is longer than a wait can usefully be.
+inline constexpr int MaxExpectFrames = 18'000;
+
 struct FastFields
 {
     // Run in the same pause as the action before, or in a new one if that had to be done the ordinary way.
@@ -42,8 +45,8 @@ struct FastFields
     // reason comes, that is, its skill is ready, its card can be deployed or cost_changes is reached. Until 2 s before
     // that the game runs at normal speed, and then frame by frame. Without it that is estimated from the skill points
     // or DP still missing, and a wait for cost_changes goes frame by frame from the start. The number never starts the
-    // action: that waits for its reason, whether it comes earlier or later. The report of a run gives waited_frames for
-    // this.
+    // action: that waits for its reason, whether it comes earlier or later. At most MaxExpectFrames. The report of a
+    // run gives waited_frames for this.
     std::optional<int> expect_frames;
 
     bool operator==(const FastFields&) const = default;
