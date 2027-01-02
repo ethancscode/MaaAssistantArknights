@@ -67,7 +67,7 @@ Without buffs both rates are 1 per second. Add every buff that works during the 
 
 Then go slightly lower, for example to 290:
 
-- Too low costs a few more steps, each about 0.2 to 0.35 s of real time.
+- Too low costs a few more steps, which take real time but no game time.
 - Too high can cost up to 150 frames, which is 5 s of game time. Until the number is nearly reached, the game runs in parts of up to 150 frames, and the action is checked only after each part.
 
 After a run, `debug/asst.log` has a line `run_fast_chain | action <number>` for each of these actions. Its `waited_frames` is the number of frames that passed, which is a good number to start from.
