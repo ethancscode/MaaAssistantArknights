@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,10 +36,11 @@ struct AvatarScore
     double score = 0.0;
 };
 
-// Whose card it is when none fits as well as usual. The red DP marker moves over the cards and hides part of a face;
-// the score of the right one was still 0.65 to 0.80 then, and no other one's was above 0.47. Returns the place in
-// scores, or nullopt if none fits or two operators fit alike.
-std::optional<size_t> covered_card(const std::vector<AvatarScore>& scores);
+// Names cards that did not fit any picture as a whole, for example because the red DP marker lies on them. cards holds
+// each one's scores with the marker's place left out. taken are the names of the other cards, which cannot show twice.
+// A card gets no name if none fits, if two operators fit alike, or if its name is taken or would go to two cards.
+std::vector<std::optional<std::string>>
+    name_covered_cards(const std::vector<std::vector<AvatarScore>>& cards, const std::vector<std::string>& taken);
 
 // Adds to a reading of the hotbar what the DP says, read before the drag and after it in the same pause. Nothing else
 // can cost DP then, so a loss proves the deployment. can_stay is true for summons, whose card stays while some are
@@ -48,6 +50,17 @@ CardState card_after_drag(CardState card, bool can_stay, std::optional<int> dp_b
 // Whether the DP changed by at least this much: up if change is positive, down if it is negative. Unlike the ordinary
 // cost_changes, which takes a rise from below 0 to a target still below 0 for a fall.
 bool dp_changed(int before, int now, int change);
+
+enum class TapResult
+{
+    Worked,
+    NotYetKnown,
+    Ignored,
+};
+
+// Whether a tap opened an operator's panel, by a screenshot taken that long after it. The panel opens with an animation
+// of 0.13 s, so only after settle_ms does a screenshot without it show that the tap was ignored.
+TapResult tap_result(bool panel_shows, int64_t ms_since_tap, int settle_ms);
 
 // How the operator's panel closed after its skill or retreat button was tapped.
 enum class PanelEnd

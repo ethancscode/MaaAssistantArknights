@@ -17,9 +17,11 @@ CardState card_state(const std::optional<std::vector<CardKind>>& cards, size_t c
     return complete && recognised ? CardState::Gone : CardState::Unknown;
 }
 
-std::optional<size_t> covered_card(const std::vector<AvatarScore>& scores)
+static std::optional<std::string> best_fit(const std::vector<AvatarScore>& scores)
 {
-    static constexpr double MinScore = 0.55;
+    // In 1689 readings of 7 operators from two recorded battles, the right one scored at least 0.86 and no other one of
+    // the same role above 0.50.
+    static constexpr double MinScore = 0.7;
     static constexpr double MinLead = 0.15; // over every other operator
 
     const auto best = std::ranges::max_element(scores, {}, &AvatarScore::score);
@@ -29,7 +31,23 @@ std::optional<size_t> covered_card(const std::vector<AvatarScore>& scores)
     const bool sure = std::ranges::all_of(scores, [&](const AvatarScore& other) {
         return other.name == best->name || best->score - other.score >= MinLead;
     });
-    return sure ? std::make_optional(static_cast<size_t>(best - scores.begin())) : std::nullopt;
+    return sure ? std::make_optional(best->name) : std::nullopt;
+}
+
+std::vector<std::optional<std::string>>
+    name_covered_cards(const std::vector<std::vector<AvatarScore>>& cards, const std::vector<std::string>& taken)
+{
+    std::vector<std::optional<std::string>> found;
+    for (const auto& scores : cards) {
+        found.emplace_back(best_fit(scores));
+    }
+    auto names = found;
+    for (auto& name : names) {
+        if (name && (std::ranges::count(found, name) > 1 || std::ranges::count(taken, *name) > 0)) {
+            name.reset();
+        }
+    }
+    return names;
 }
 
 CardState card_after_drag(CardState card, bool can_stay, std::optional<int> dp_before, std::optional<int> dp_after)
@@ -42,6 +60,14 @@ CardState card_after_drag(CardState card, bool can_stay, std::optional<int> dp_b
 bool dp_changed(int before, int now, int change)
 {
     return change < 0 ? now <= before + change : now >= before + change;
+}
+
+TapResult tap_result(bool panel_shows, int64_t ms_since_tap, int settle_ms)
+{
+    if (panel_shows) {
+        return TapResult::Worked;
+    }
+    return ms_since_tap >= settle_ms ? TapResult::Ignored : TapResult::NotYetKnown;
 }
 
 bool button_worked(bool tapped, PanelEnd end)

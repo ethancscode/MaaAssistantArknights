@@ -94,32 +94,35 @@ static double until_score(const cv::Mat& image, const asst::fast::UntilSpec& unt
     return picture_score(image, area, picture);
 }
 
-// The name and a clean picture of the operator on a card that the DP marker partly hides, or nullopt.
-static std::optional<std::pair<std::string, cv::Mat>>
-    name_covered_card(const DeploymentOper& card, const std::vector<DeploymentOper>& known)
+// How well the known operators of its role fit this card, apart from the place where the DP marker can lie.
+static std::vector<asst::fast::AvatarScore>
+    score_covered_card(const DeploymentOper& card, const std::vector<DeploymentOper>& known)
 {
+    // The red marker with its glow, in the middle of the top. The saved pictures must be cropped too: the ordinary code
+    // learns an operator from the card as it is then, often with the marker on it, and it has to keep doing so, because
+    // it compares whole cards.
+    static constexpr int MarkerRows = 24;
+
+    std::vector<asst::fast::AvatarScore> scores;
     // Cards on cooldown have their own rule, and some summons look alike.
     if (card.cooling || card.role == Role::Drone) {
-        return std::nullopt;
+        return scores;
     }
-    const auto& cached = asst::AvatarCache.get_avatars(card.role);
-    std::vector<std::pair<std::string, cv::Mat>> avatars(cached.begin(), cached.end());
+    const auto add = [&](const std::string& name, const cv::Mat& avatar) {
+        if (avatar.cols == card.avatar.cols && avatar.rows == card.avatar.rows && avatar.rows > MarkerRows) {
+            const asst::Rect rest(0, MarkerRows, avatar.cols, avatar.rows - MarkerRows);
+            scores.push_back({ name, picture_score(card.avatar, rest, avatar(asst::make_rect<cv::Rect>(rest))) });
+        }
+    };
+    for (const auto& [name, avatar] : asst::AvatarCache.get_avatars(card.role)) {
+        add(name, avatar);
+    }
     for (const auto& oper : known) {
-        if (oper.role == card.role && !oper.name.empty()) {
-            avatars.emplace_back(oper.name, oper.avatar);
+        if (oper.role == card.role && !oper.cooling && !oper.name.empty()) {
+            add(oper.name, oper.avatar);
         }
     }
-    const asst::Rect whole(0, 0, card.avatar.cols, card.avatar.rows);
-    std::vector<asst::fast::AvatarScore> scores;
-    for (const auto& [name, avatar] : avatars) {
-        scores.push_back({ name, picture_score(card.avatar, whole, avatar) });
-    }
-    const auto best = asst::fast::covered_card(scores);
-    if (!best) {
-        return std::nullopt;
-    }
-    LogInfo << __FUNCTION__ << scores[*best].name << scores[*best].score;
-    return avatars[*best];
+    return scores;
 }
 
 asst::FastBattleGame::FastBattleGame(BattleProcessTask& task) :
@@ -662,13 +665,24 @@ asst::fast::CardState asst::FastBattleGame::card_state(const cv::Mat& image, con
 void asst::FastBattleGame::name_cards(std::vector<DeploymentOper>& cards) const
 {
     const auto& known = m_task.m_cur_deployment_opers;
-    for (auto& card : cards) {
-        if (const auto name = BattleProcessTask::name_card(card, known); !name.empty()) {
-            BattleProcessTask::set_card_name(card, name);
+    std::vector<std::string> taken;
+    std::vector<size_t> unnamed;
+    std::vector<std::vector<fast::AvatarScore>> scores;
+    for (size_t i = 0; i < cards.size(); ++i) {
+        if (const auto name = BattleProcessTask::name_card(cards[i], known); !name.empty()) {
+            BattleProcessTask::set_card_name(cards[i], name);
+            taken.emplace_back(name);
         }
-        else if (const auto covered = name_covered_card(card, known)) {
-            BattleProcessTask::set_card_name(card, covered->first);
-            card.avatar = covered->second; // so that later cards are not compared with the marker
+        else {
+            unnamed.emplace_back(i);
+            scores.emplace_back(score_covered_card(cards[i], known));
+        }
+    }
+    const auto names = fast::name_covered_cards(scores, taken);
+    for (size_t i = 0; i < unnamed.size(); ++i) {
+        if (names[i]) {
+            LogInfo << __FUNCTION__ << "| partly hidden card" << unnamed[i] << *names[i];
+            BattleProcessTask::set_card_name(cards[unnamed[i]], *names[i]);
         }
     }
 }
@@ -1102,15 +1116,22 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
 
     // root-cause: the game itself ignores some of these taps, most often right after a retreat or when it did not get
     // to draw a frame. Then nothing changes: no panel opens and a selected card stays selected. So look which it was,
-    // and let the caller try again. The panel takes 0.13 s to open, less than the two screenshots this waits for.
-    const auto screen =
-        wait_screen([](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused; }, VerifyTimeoutMs);
+    // and let the caller try again. A tap on a panel that is still opening could do something else.
+    const auto result_of = [&](const Screen& s) {
+        const bool shows =
+            s.view.selected && (fast::shows_retreat_button(to_picture(s.image), to_pos(m_task.m_retreat_button_pos)) ||
+                                skill_button_ready(s.image));
+        return fast::tap_result(shows, s.taken_at - m_ran_until, options.resume_retry_ms);
+    };
+    const auto screen = wait_screen(
+        [&](const Screen& s) {
+            return s.view.icon == fast::PauseIcon::Paused && result_of(s) != fast::TapResult::NotYetKnown;
+        },
+        VerifyTimeoutMs);
     if (!screen) {
         return fast::Ready::Never;
     }
-    if (screen->view.selected &&
-        (fast::shows_retreat_button(to_picture(screen->image), to_pos(m_task.m_retreat_button_pos)) ||
-         skill_button_ready(screen->image))) {
+    if (result_of(*screen) == fast::TapResult::Worked) {
         m_panel = *screen;
         m_task.note_game_slowed(true);
         return fast::Ready::Yes;

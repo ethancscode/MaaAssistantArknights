@@ -29,17 +29,52 @@ static int test_failed_reading_is_unknown()
     return 0;
 }
 
-// The scores are from a recorded battle, where the DP marker lay on the card.
+// The scores are from two recorded battles.
 static int test_covered_card()
 {
-    CHECK(covered_card({ { "Bagpipe", 0.47 }, { "Saileach", 0.76 }, { "Closure", 0.2 } }) == 1);
-    CHECK(covered_card({ { "Closure", 0.65 }, { "Saileach", 0.26 } }) == 0);
-    CHECK(covered_card({ { "Tragodia", 0.73 } }) == 0);
-    CHECK(!covered_card({ { "Bagpipe", 0.47 }, { "Closure", 0.25 } })); // nobody known
-    CHECK(!covered_card({}));
+    using Names = std::vector<std::optional<std::string>>;
+
+    // Without the place of the DP marker, the right operator scored at least 0.86 and no other one above 0.50.
+    CHECK(
+        name_covered_cards({ { { "Bagpipe", 0.47 }, { "Saileach", 0.86 }, { "Closure", 0.2 } } }, {}) ==
+        Names { "Saileach" });
+    CHECK(name_covered_cards({ { { "Tragodia", 0.9 } } }, {}) == Names { "Tragodia" });
+    CHECK(name_covered_cards({ { { "Saileach", 0.5 }, { "Closure", 0.25 } } }, {}) == Names { std::nullopt });
+    CHECK(name_covered_cards({ {} }, {}) == Names { std::nullopt });
+
+    // Texas is not known. With the marker in the picture of Saileach, that scored 0.60 on the card of Texas.
+    CHECK(name_covered_cards({ { { "Saileach", 0.6 }, { "Bagpipe", 0.3 } } }, {}) == Names { std::nullopt });
+
     // Two operators who look alike cannot be told apart, but two pictures of one are fine.
-    CHECK(!covered_card({ { "SilverAsh", 0.76 }, { "Saileach", 0.3 }, { "SilverAsh2", 0.7 } }));
-    CHECK(covered_card({ { "SilverAsh", 0.74 }, { "SilverAsh", 0.76 }, { "Saileach", 0.3 } }) == 1);
+    CHECK(name_covered_cards({ { { "SilverAsh", 0.86 }, { "SilverAsh2", 0.8 } } }, {}) == Names { std::nullopt });
+    CHECK(name_covered_cards({ { { "SilverAsh", 0.84 }, { "SilverAsh", 0.86 } } }, {}) == Names { "SilverAsh" });
+    return 0;
+}
+
+// An operator has one card only.
+static int test_covered_card_of_another()
+{
+    using Names = std::vector<std::optional<std::string>>;
+    const std::vector<AvatarScore> like_saileach { { "Saileach", 0.9 }, { "Texas", 0.5 } };
+    const std::vector<AvatarScore> like_texas { { "Saileach", 0.5 }, { "Texas", 0.9 } };
+
+    CHECK(name_covered_cards({ like_saileach }, { "Saileach" }) == Names { std::nullopt });
+    CHECK(name_covered_cards({ like_saileach, like_texas }, { "Bagpipe" }) == Names { "Saileach", "Texas" });
+    CHECK(
+        name_covered_cards({ like_saileach, like_texas, like_saileach }, {}) ==
+        Names { std::nullopt, "Texas", std::nullopt });
+    return 0;
+}
+
+// The panel takes 0.13 s to open, and a fast capture method can take two screenshots before that.
+static int test_ignored_tap()
+{
+    CHECK(tap_result(true, 60, 500) == TapResult::Worked);
+    CHECK(tap_result(false, 60, 500) == TapResult::NotYetKnown);
+    CHECK(tap_result(false, 130, 500) == TapResult::NotYetKnown);
+    CHECK(tap_result(false, 499, 500) == TapResult::NotYetKnown);
+    CHECK(tap_result(false, 500, 500) == TapResult::Ignored);
+    CHECK(tap_result(true, 900, 500) == TapResult::Worked);
     return 0;
 }
 
@@ -104,6 +139,8 @@ int main()
     for (auto test : { test_card_state,
                        test_failed_reading_is_unknown,
                        test_covered_card,
+                       test_covered_card_of_another,
+                       test_ignored_tap,
                        test_dp_shows_placement,
                        test_dp_changed,
                        test_button_worked,
