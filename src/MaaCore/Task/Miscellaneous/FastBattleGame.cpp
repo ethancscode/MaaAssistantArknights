@@ -681,7 +681,8 @@ void asst::FastBattleGame::name_cards(std::vector<DeploymentOper>& cards) const
     const auto names = fast::name_covered_cards(scores, taken);
     for (size_t i = 0; i < unnamed.size(); ++i) {
         if (names[i]) {
-            LogInfo << __FUNCTION__ << "| partly hidden card" << unnamed[i] << *names[i];
+            const double score = std::ranges::max_element(scores[i], {}, &fast::AvatarScore::score)->score;
+            LogInfo << __FUNCTION__ << "| partly hidden card" << unnamed[i] << *names[i] << VAR(score);
             BattleProcessTask::set_card_name(cards[unnamed[i]], *names[i]);
         }
     }
@@ -1096,18 +1097,26 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
         LogError << __FUNCTION__ << "| no tile" << location;
         return fast::Ready::Never;
     }
-    const bool covered = fast::under_card_panel(to_pos(side->second.pos));
-    if (covered ? !clean_screen() : !fast::enter_step_view(*this)) {
+    const auto side_pos = [&](const Point& tile) {
+        const auto iter = m_task.m_side_tile_info.find(tile);
+        return iter == m_task.m_side_tile_info.cend() ? std::nullopt : std::make_optional(to_pos(iter->second.pos));
+    };
+    const auto in_card_view = fast::card_view_target(
+        to_pos(side->second.pos),
+        side_pos({ location.x - 1, location.y }),
+        side_pos({ location.x + 1, location.y }));
+    if (in_card_view ? !fast::enter_step_view(*this) : !clean_screen()) {
         return fast::Ready::Never;
     }
     const bool slowed = m_selected_card.has_value();
     m_times.slowed(index, slowed);
     m_task.note_game_slowed(slowed);
 
-    const Point& target = slowed ? side->second.pos : normal->second.pos;
+    const fast::Pos target = slowed ? *in_card_view : to_pos(normal->second.pos);
     const auto& options = Config.get_options().fast_battle;
-    const auto steps = fast::select_step(m_pause_button, to_pos(target), options.select_gap_ms, options.hold_ms);
+    const auto steps = fast::select_step(m_pause_button, target, options.select_gap_ms, options.hold_ms);
     m_selected_card.reset(); // selecting the operator deselects it
+    LogInfo << __FUNCTION__ << "| select" << location << VAR(target.x) << VAR(target.y) << VAR(slowed);
     const bool sent = send_through_pause(steps, options.select_gap_ms);
     m_pause.touched();
     if (!sent) {
@@ -1136,7 +1145,8 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
         m_task.note_game_slowed(true);
         return fast::Ready::Yes;
     }
-    LogInfo << __FUNCTION__ << "| the operator was not selected" << location << VAR(slowed);
+    LogInfo << __FUNCTION__ << "| the operator was not selected" << location << VAR(target.x) << VAR(target.y)
+            << VAR(slowed);
     if (!screen->view.selected) {
         accept_clean(*screen);
     }

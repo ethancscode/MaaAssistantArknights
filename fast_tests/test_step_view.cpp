@@ -40,12 +40,44 @@ struct FakeCards : ICardScreen
     }
 };
 
-// Places from a recorded battle, seen with a card selected.
+// Taps from recorded battles, with a card selected.
 static int test_under_card_panel()
 {
-    CHECK(under_card_panel({ 439, 442 })); // four taps on an operator here did nothing
-    CHECK(!under_card_panel({ 358, 268 }));
-    CHECK(!under_card_panel({ 535, 435 }));
+    for (const Pos ignored : { Pos { 425, 442 }, Pos { 478, 442 }, Pos { 523, 427 }, Pos { 535, 435 } }) {
+        CHECK(under_card_panel(ignored));
+    }
+    for (const Pos worked : { Pos { 539, 439 }, Pos { 546, 419 }, Pos { 358, 268 } }) {
+        CHECK(!under_card_panel(worked));
+    }
+    return 0;
+}
+
+// Tiles of 1-7.
+static int test_card_view_target()
+{
+    const auto is_at = [](const std::optional<Pos>& target, int x, int y) {
+        return target && target->x == x && target->y == y;
+    };
+    const Pos at_2_4 { 439, 442 };
+    const Pos at_3_4 { 535, 435 };
+    const Pos at_4_4 { 633, 427 };
+
+    // Partly under the panel: still on its own tile, and beyond every tap that failed.
+    CHECK(is_at(card_view_target(at_3_4, at_2_4, at_4_4), 549, 434));
+    // No part is free.
+    CHECK(!card_view_target(at_2_4, Pos { 330, 433 }, at_3_4));
+    // Clear of the panel.
+    CHECK(is_at(card_view_target(at_4_4, at_3_4, Pos { 730, 400 }), 633, 427));
+    CHECK(is_at(card_view_target({ 358, 268 }, Pos { 274, 277 }, Pos { 457, 280 }), 358, 268));
+
+    // At the edge of the map, one neighbour tells the size.
+    CHECK(is_at(card_view_target(at_3_4, at_2_4, std::nullopt), 549, 434));
+    CHECK(is_at(card_view_target(at_3_4, std::nullopt, at_4_4), 549, 434));
+    CHECK(!card_view_target(at_3_4, std::nullopt, std::nullopt));
+
+    // Free, but too close to the next tile: that one begins at 560.
+    CHECK(is_at(card_view_target({ 520, 435 }, Pos { 440, 435 }, Pos { 600, 435 }), 549, 435));
+    CHECK(!card_view_target({ 510, 435 }, Pos { 410, 435 }, Pos { 600, 435 }));
     return 0;
 }
 
@@ -103,6 +135,7 @@ int main()
 {
     int failed = 0;
     for (auto test : { test_under_card_panel,
+                       test_card_view_target,
                        test_stays_selected,
                        test_card_becomes_usable,
                        test_card_moved,
