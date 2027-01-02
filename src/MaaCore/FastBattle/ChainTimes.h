@@ -20,8 +20,8 @@ struct ActionTimes
     int64_t trigger_at = -1;  // it could start: its conditions were first seen met, or the action before it seen done
     int64_t input_at = -1;    // its touches were sent
     int input_game_ms = -1;   // the game's clock at input_at
-    int64_t unpaused_at = -1; // the tap was sent that resumed the game after the chain
-    int64_t resumed_at = -1;  // the game was seen running after the chain
+    int64_t unpaused_at = -1; // the tap was sent that ended the pause in which it was done
+    int64_t resumed_at = -1;  // the game was seen running after that
     bool slowed = false;      // its operator was selected while a card slowed the game
 
     bool operator==(const ActionTimes&) const = default;

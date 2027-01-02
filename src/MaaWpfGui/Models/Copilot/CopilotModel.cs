@@ -246,7 +246,7 @@ public class CopilotModel : CopilotBase
         /// as that action is seen done and before the game goes on, so its own cost is already paid. The game is then
         /// stepped until the DP is higher by at least this much, or lower if negative. DP also rises by itself, usually
         /// by 1 a second, and through other skills, so choose a number that only the expected change reaches in time,
-        /// such as half of a refund. After 30 s of game time the rest of the chain runs the ordinary way.
+        /// such as half of a refund. After 30 s of game time the action runs the ordinary way.
         /// </summary>
         [JsonProperty("cost_changes")]
         public int CostChanges { get; set; }
@@ -404,6 +404,7 @@ public class CopilotModel : CopilotBase
 
         /// <summary>
         /// Gets or sets a value indicating whether this runs in the same pause as the action before. Needs fast_input.
+        /// If an action of the chain fails there, it runs the ordinary way and the rest go on in a new pause.
         /// It waits until its skill is ready or its card can be deployed. Of the other conditions and the delays, only
         /// cost_changes is allowed.
         /// </summary>

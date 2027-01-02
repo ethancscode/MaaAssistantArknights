@@ -6,7 +6,7 @@ namespace asst::fast
 enum class InPause
 {
     Done,
-    Failed, // it and the rest of the chain are to run normally
+    Failed, // it is to run normally
     Quit,   // the battle seems to have ended, or Stop was pressed
 };
 
@@ -127,27 +127,33 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
     }
 
     size_t index = range.begin;
-    InPause result = game.pause() ? InPause::Done : InPause::Failed;
-    while (result == InPause::Done && index < range.end) {
-        result = run_in_pause(game, index, fields[index]);
-        if (result == InPause::Done) {
-            outcomes[index - range.begin] = ActionOutcome::Chained;
-            ++index;
-            if (index < range.end && fields[index].cost_changes != 0 && !must_quit(game)) {
-                game.remember_dp();
+    const auto finish = [&](ActionOutcome outcome) {
+        outcomes[index - range.begin] = outcome;
+        ++index;
+        if (index < range.end && fields[index].cost_changes != 0 && !must_quit(game)) {
+            game.remember_dp();
+        }
+    };
+
+    bool can_pause = true;
+    while (index < range.end) {
+        if (can_pause) {
+            can_pause = game.pause();
+            while (can_pause && index < range.end && run_in_pause(game, index, fields[index]) == InPause::Done) {
+                finish(ActionOutcome::Chained);
+            }
+            // Every way out of the pause comes through here. If the end of the battle was misread, the chain goes on.
+            if (!game.resume()) {
+                return outcomes;
             }
         }
-    }
-
-    // Every way out of the pause comes through here. If the end of the battle was misread, the rest runs normally.
-    if (!game.resume()) {
-        return outcomes;
-    }
-    for (; index < range.end && battle_goes_on(game); ++index) {
-        const bool done = game.run_normal(index);
-        outcomes[index - range.begin] = done ? ActionOutcome::FellBack : ActionOutcome::NotDone;
-        if (index + 1 < range.end && fields[index + 1].cost_changes != 0 && !must_quit(game)) {
-            game.remember_dp();
+        if (index == range.end || !battle_goes_on(game)) {
+            return outcomes;
+        }
+        // This action has had its try in the pause, if there was one. The next ones get theirs in a new pause.
+        finish(game.run_normal(index) ? ActionOutcome::FellBack : ActionOutcome::NotDone);
+        if (index < range.end && !battle_goes_on(game)) {
+            return outcomes;
         }
     }
     return outcomes;

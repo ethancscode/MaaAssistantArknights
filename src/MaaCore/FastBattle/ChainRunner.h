@@ -6,8 +6,9 @@
 
 #include "FastFields.h"
 
-// Runs a chain of battle actions in one pause, or one by one if that fails.
-// Standard library only, so fast_tests can build it without MaaCore.
+// Runs a chain of battle actions in one pause. An action that fails there is done the ordinary way, and the rest go on
+// in a new pause. If the game cannot be paused, all of the rest are done the ordinary way. Standard library only, so
+// fast_tests can build it without MaaCore.
 namespace asst::fast
 {
 // How long an action of a chain is waited for: until its skill is ready, its card can be deployed, its operator can be
@@ -35,7 +36,8 @@ class IChainGame
 public:
     virtual ~IChainGame() = default;
 
-    virtual bool pause() = 0; // true once the screen shows it is paused
+    // True once the screen shows it is paused. Called at the start of the chain and after each run_normal().
+    virtual bool pause() = 0;
 
     // True once the screen shows it is running. Also called after pause() returned false, so it must be safe
     // on a game that is already running: it must never pause it. After false nothing else is run, because actions run
@@ -98,7 +100,8 @@ bool battle_goes_on(IChainGame& game);
 // lost, or if wait failed while the battle showed.
 bool wait_despite_misreads(IChainGame& game, const std::function<bool()>& wait);
 
-// Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy.
+// Runs the actions [range.begin, range.end) of fields, which holds every action of the strategy. Each is tried at most
+// once in a pause and once the ordinary way.
 // Returns one outcome per action in the range, in order. An empty range touches nothing.
 // The game is left running unless the battle is over, resume() fails, or the game throws. No exception is caught
 // here, so the caller needs a scope guard that resumes the game on every exit.

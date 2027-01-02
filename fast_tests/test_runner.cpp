@@ -217,13 +217,17 @@ static int test_wait_has_a_limit()
 {
     FakeGame game;
     game.ready_on = 1'000'000;
-    CHECK(run(game, plain(2)) == Outcomes { FellBack, FellBack });
+    CHECK(run(game, plain(2)) == Outcomes { FellBack, Chained });
     CHECK(!game.misused && !game.paused);
+    CHECK(game.seen_waited.back() == 0); // of the action after it
+    game.seen_waited.pop_back();
     CHECK(game.seen_waited.back() == 900);
     for (size_t i = 1; i < game.seen_waited.size(); ++i) {
         CHECK(game.seen_waited[i] - game.seen_waited[i - 1] == (game.seen_waited[i] <= ExactWaitFrames ? 1 : 2));
     }
-    CHECK(Calls(game.calls.end() - 4, game.calls.end()) == Calls { "can_run 0", "resume", "normal 0", "normal 1" });
+    CHECK(
+        Calls(game.calls.end() - 7, game.calls.end()) ==
+        Calls { "can_run 0", "resume", "normal 0", "pause", "can_run 1", "paused 1", "resume" });
     return 0;
 }
 
@@ -292,7 +296,7 @@ static int test_when_dp_is_read()
     // The action that failed is compared with the DP read in the pause.
     FakeGame fallback;
     fallback.fails = { { "can_run 1" } };
-    CHECK(run(fallback, fields) == Outcomes { Chained, FellBack, FellBack, FellBack });
+    CHECK(run(fallback, fields) == Outcomes { Chained, FellBack, Chained, Chained });
     CHECK(
         saw(fallback,
             { "pause",
@@ -303,9 +307,21 @@ static int test_when_dp_is_read()
               "can_run 1",
               "resume",
               "normal 1",
-              "normal 2",
+              "pause",
+              "can_run 2",
+              "paused 2",
               "dp",
-              "normal 3" }));
+              "can_run 3",
+              "paused 3",
+              "resume" }));
+
+    // After an action done the ordinary way it is read before the game is paused again.
+    FakeGame after;
+    after.fails = { { "can_run 0" } };
+    CHECK(run_chain(after, { 0, 2 }, fields) == Outcomes { FellBack, Chained });
+    CHECK(saw(
+        after,
+        { "pause", "can_run 0", "resume", "normal 0", "dp", "pause", "step 2", "can_run 1", "paused 1", "resume" }));
     return 0;
 }
 
@@ -342,7 +358,7 @@ static int test_until_gives_up()
     fields[1].until = until_spec(2);
     FakeGame game;
     game.match_on = 100;
-    CHECK(run(game, fields) == Outcomes { Chained, FellBack, FellBack });
+    CHECK(run(game, fields) == Outcomes { Chained, FellBack, Chained });
     CHECK(
         saw(game,
             { "pause",
@@ -355,7 +371,10 @@ static int test_until_gives_up()
               "matches",
               "resume",
               "normal 1",
-              "normal 2" }));
+              "pause",
+              "can_run 2",
+              "paused 2",
+              "resume" }));
 
     // A match on the very last frame still counts.
     FakeGame last;
@@ -368,8 +387,19 @@ static int test_not_enough_dp()
 {
     FakeGame game;
     game.fails = { { "can_run 1" } };
-    CHECK(run(game, plain(3)) == Outcomes { Chained, FellBack, FellBack });
-    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "can_run 1", "resume", "normal 1", "normal 2" }));
+    CHECK(run(game, plain(3)) == Outcomes { Chained, FellBack, Chained });
+    CHECK(
+        saw(game,
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "can_run 1",
+              "resume",
+              "normal 1",
+              "pause",
+              "can_run 2",
+              "paused 2",
+              "resume" }));
     return 0;
 }
 
@@ -377,8 +407,84 @@ static int test_run_paused_fails()
 {
     FakeGame game;
     game.fails = { { "paused 1" } };
-    CHECK(run(game, plain(3)) == Outcomes { Chained, FellBack, FellBack });
-    CHECK(saw(game, { "pause", "can_run 0", "paused 0", "can_run 1", "paused 1", "resume", "normal 1", "normal 2" }));
+    CHECK(run(game, plain(3)) == Outcomes { Chained, FellBack, Chained });
+    CHECK(
+        saw(game,
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "can_run 1",
+              "paused 1",
+              "resume",
+              "normal 1",
+              "pause",
+              "can_run 2",
+              "paused 2",
+              "resume" }));
+    return 0;
+}
+
+// Every action gets one try in a pause and one the ordinary way, also if none works in the pause.
+static int test_every_action_fails_in_the_pause()
+{
+    FakeGame game;
+    game.fails = { { "can_run 0" }, { "paused 1" }, { "normal 1" } };
+    CHECK(run(game, plain(2)) == Outcomes { FellBack, NotDone });
+    CHECK(
+        saw(game,
+            { "pause", "can_run 0", "resume", "normal 0", "pause", "can_run 1", "paused 1", "resume", "normal 1" }));
+    return 0;
+}
+
+// The chain falls back in the middle, and then it ends somewhere in the second pause or on the way there.
+static int test_ends_after_fallback()
+{
+    const auto fallen_back = [] {
+        FakeGame game;
+        game.fails = { { "can_run 1" } };
+        return game;
+    };
+    Calls calls { "pause", "can_run 0", "paused 0", "can_run 1", "resume", "normal 1" };
+    const auto and_then = [&calls](const Calls& more) {
+        Calls all = calls;
+        all.insert(all.end(), more.begin(), more.end());
+        return all;
+    };
+    const Outcomes cut_short { Chained, FellBack, NotRun, NotRun };
+
+    FakeGame unpausable = fallen_back();
+    unpausable.fails.push_back({ "pause", 2 });
+    CHECK(run(unpausable, plain(4)) == Outcomes { Chained, FellBack, FellBack, FellBack });
+    CHECK(saw(unpausable, and_then({ "pause", "resume", "normal 2", "normal 3" })));
+
+    // Between the pauses.
+    FakeGame stopped = fallen_back();
+    stopped.stop_on = { "normal 1" };
+    CHECK(run(stopped, plain(4)) == cut_short && saw(stopped, calls));
+    FakeGame lost = fallen_back();
+    lost.lose_on = { "normal 1" };
+    CHECK(run(lost, plain(4)) == cut_short && saw(lost, calls));
+    FakeGame ended = fallen_back();
+    ended.end_on = { "normal 1" };
+    CHECK(run(ended, plain(4)) == cut_short && saw(ended, and_then({ "resume" })));
+
+    // In the second pause, from its first touch on.
+    for (const std::string call : { "pause", "can_run 2", "paused 2" }) {
+        const int nth = call == "pause" ? 2 : 1;
+        for (When FakeGame::* end : { &FakeGame::stop_on, &FakeGame::end_on, &FakeGame::lose_on }) {
+            FakeGame game = fallen_back();
+            game.*end = { call, nth };
+            const Outcomes outcomes = run(game, plain(4));
+            CHECK(outcomes == (call == "paused 2" ? Outcomes { Chained, FellBack, Chained, NotRun } : cut_short));
+            CHECK(!game.misused && game.calls.back() == "resume" && game.paused == game.over);
+        }
+    }
+
+    FakeGame stuck = fallen_back();
+    stuck.fails.push_back({ "resume", 2 });
+    stuck.fails.push_back({ "can_run 2" });
+    CHECK(run(stuck, plain(4)) == cut_short);
+    CHECK(saw(stuck, and_then({ "pause", "can_run 2", "resume" })));
     return 0;
 }
 
@@ -389,14 +495,16 @@ static int test_step_fails()
     fields[0].until = until_spec();
     FakeGame advance;
     advance.fails = { { "step 4" } };
-    CHECK(run(advance, fields) == Outcomes { FellBack, FellBack });
-    CHECK(saw(advance, { "pause", "step 4", "resume", "normal 0", "normal 1" }));
+    CHECK(run(advance, fields) == Outcomes { FellBack, Chained });
+    CHECK(saw(advance, { "pause", "step 4", "resume", "normal 0", "pause", "can_run 1", "paused 1", "resume" }));
 
     FakeGame until;
     until.match_on = 100;
     until.fails = { { "step 1" } };
-    CHECK(run(until, fields) == Outcomes { FellBack, FellBack });
-    CHECK(saw(until, { "pause", "step 4", "matches", "step 1", "resume", "normal 0", "normal 1" }));
+    CHECK(run(until, fields) == Outcomes { FellBack, Chained });
+    CHECK(saw(
+        until,
+        { "pause", "step 4", "matches", "step 1", "resume", "normal 0", "pause", "can_run 1", "paused 1", "resume" }));
     return 0;
 }
 
@@ -568,7 +676,7 @@ static int test_battle_ends_while_stepping()
     return 0;
 }
 
-// The battle seems to end, but shows again when resume() looks: the rest runs normally.
+// The battle seems to end, but shows again when resume() looks: the chain goes on.
 static int test_misread_battle_end()
 {
     struct Misread : FakeGame
@@ -583,16 +691,28 @@ static int test_misread_battle_end()
     Misread in_action;
     in_action.end_on = { "paused 1" };
     in_action.fails = { { "paused 1" } };
-    CHECK(run(in_action, plain(3)) == Outcomes { Chained, FellBack, FellBack });
+    CHECK(run(in_action, plain(3)) == Outcomes { Chained, FellBack, Chained });
     CHECK(
         saw(in_action,
-            { "pause", "can_run 0", "paused 0", "can_run 1", "paused 1", "resume", "normal 1", "normal 2" }));
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "can_run 1",
+              "paused 1",
+              "resume",
+              "normal 1",
+              "pause",
+              "can_run 2",
+              "paused 2",
+              "resume" }));
 
     Misread in_fallback;
     in_fallback.fails = { { "can_run 0" } };
     in_fallback.end_on = { "normal 0" };
-    CHECK(run(in_fallback, plain(2)) == Outcomes { FellBack, FellBack });
-    CHECK(saw(in_fallback, { "pause", "can_run 0", "resume", "normal 0", "resume", "normal 1" }));
+    CHECK(run(in_fallback, plain(2)) == Outcomes { FellBack, Chained });
+    CHECK(
+        saw(in_fallback,
+            { "pause", "can_run 0", "resume", "normal 0", "resume", "pause", "can_run 1", "paused 1", "resume" }));
     return 0;
 }
 
@@ -747,7 +867,7 @@ static int test_always_resumes()
     games[5].stop_on = { "step 2" };
     for (FakeGame& game : games) {
         const Outcomes outcomes = run(game, fields);
-        CHECK(outcomes.size() == 3 && outcomes.back() != Chained);
+        CHECK(outcomes.size() == 3 && outcomes != Outcomes(3, Chained));
         CHECK(!game.paused);
         CHECK(!game.misused);
     }
@@ -776,6 +896,8 @@ int main()
                        test_until_gives_up,
                        test_not_enough_dp,
                        test_run_paused_fails,
+                       test_every_action_fails_in_the_pause,
+                       test_ends_after_fallback,
                        test_step_fails,
                        test_pause_fails,
                        test_failed_normal_action_does_not_stop_the_rest,

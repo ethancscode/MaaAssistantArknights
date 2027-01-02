@@ -936,7 +936,9 @@ bool asst::FastBattleGame::run_normal(size_t index)
         LogWarn << __FUNCTION__ << "| the action was not done" << index;
     }
     m_dp_before.reset();
+    m_until_looks = 0;
     ordinary_code_ran();
+    note_trigger(now_ms()); // of the action after it, which is tried in a new pause
     return done;
 }
 

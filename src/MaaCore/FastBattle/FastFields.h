@@ -27,8 +27,9 @@ struct UntilSpec
 
 struct FastFields
 {
-    bool chain = false; // run in the same pause as the action before
-    int advance = 0;    // game frames to step before acting
+    // Run in the same pause as the action before, or in a new one if that had to be done the ordinary way.
+    bool chain = false;
+    int advance = 0; // game frames to step before acting
     std::optional<UntilSpec> until;
     // Chained actions only: after advance and until, steps until the DP has changed by at least this much since the
     // action before it in the chain was done: up if positive, down if negative. 0 does not wait. The DP to compare with

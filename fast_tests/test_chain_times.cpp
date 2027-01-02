@@ -94,6 +94,7 @@ struct TimedGame : IChainGame
         times.input(index, now, game_ms);
         now += 900;
         game_ms += 300;
+        times.triggered(now);
         return true;
     }
 
@@ -163,13 +164,20 @@ static int test_fell_back()
 {
     TimedGame game;
     game.fails_paused = 3;
-    game.fails_normal = 4;
     const auto seen = game.run(std::vector<FastFields>(3));
     CHECK(seen[0].trigger_at == 1000 && seen[0].resumed_at == seen[0].unpaused_at + 20);
     // Its own wait took 200 ms, and it was not done in the pause that ended before.
     CHECK(seen[1].trigger_at == seen[0].resumed_at + 200 && seen[1].input_at == seen[1].trigger_at);
     CHECK(seen[1].unpaused_at == -1 && seen[1].resumed_at == -1);
-    CHECK(seen[2] == ActionTimes {});
+    // The third belongs to the second pause. Its turn came when the one before it was seen to be done.
+    CHECK(seen[2].trigger_at == seen[1].input_at + 900);
+    CHECK(seen[2].input_at == seen[2].trigger_at + 60 + 5 + 70);
+    CHECK(seen[2].unpaused_at == seen[2].input_at + 20 + 10 && seen[2].resumed_at == seen[2].unpaused_at + 20);
+
+    TimedGame failed;
+    failed.fails_paused = 2;
+    failed.fails_normal = 2;
+    CHECK(failed.run(std::vector<FastFields>(1))[0] == ActionTimes {});
 
     // Looking for the battle again later says nothing about the ordinary action.
     game.times.resumed(9000, 9020);
