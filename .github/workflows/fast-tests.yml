@@ -32,5 +32,12 @@ jobs:
       - name: Test the root cause check
         run: python3 -m unittest discover -s tools/root_cause
 
+      # The check compares with the newest upstream release that is merged, and a merge does not bring its tag along.
+      # Only this run gets the tags: pushing a v* tag to the fork would start the Release Pipeline.
+      - name: Get the release tags of upstream
+        run: |
+          git fetch --no-tags https://github.com/MaaAssistantArknights/MaaAssistantArknights.git \
+            "+refs/tags/v*:refs/tags/v*"
+
       - name: Check that changes fix root causes
         run: python3 tools/root_cause/lint.py
