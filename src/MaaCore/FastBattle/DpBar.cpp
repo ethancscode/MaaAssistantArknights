@@ -8,6 +8,7 @@
 namespace asst::fast
 {
 static constexpr int BarSteps = 30;
+static constexpr int FullDp = 99;
 
 std::optional<int> bar_frame(const Picture& picture)
 {
@@ -58,11 +59,18 @@ std::optional<int> frames_passed(int before, int after, double expected)
 std::optional<int>
     frames_by_bar(std::optional<int> before, std::optional<int> after, std::optional<int> dp, double expected)
 {
-    static constexpr int FullDp = 99;
-
     if (!before || !after || dp == FullDp) {
         return std::nullopt;
     }
     return frames_passed(*before, *after, expected);
+}
+
+bool timed_part_ran(std::optional<int> dp_before, std::optional<int> dp_after, int frames)
+{
+    if (!dp_before || !dp_after || *dp_before >= FullDp || *dp_after >= FullDp) {
+        return true;
+    }
+    // Whole numbers can show one less than passed.
+    return (*dp_after - *dp_before + 1) * BarSteps >= frames;
 }
 } // namespace asst::fast

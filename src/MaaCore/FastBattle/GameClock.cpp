@@ -29,6 +29,11 @@ void GameClock::set_speed(double speed, int64_t now_ms)
     m_speed = speed;
 }
 
+void GameClock::take_back(int64_t ms)
+{
+    m_counted -= static_cast<double>(ms) * m_speed;
+}
+
 int64_t GameClock::elapsed_ms(int64_t now_ms) const
 {
     if (!m_started) {

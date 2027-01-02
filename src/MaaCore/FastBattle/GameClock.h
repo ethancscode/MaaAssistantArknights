@@ -13,6 +13,7 @@ public:
     void pause(int64_t now_ms);
     void resume(int64_t now_ms);
     void set_speed(double speed, int64_t now_ms);
+    void take_back(int64_t ms); // real time that was counted at the speed of now, though the game stood still
     int64_t elapsed_ms(int64_t now_ms) const; // 0 before start
 
 private:

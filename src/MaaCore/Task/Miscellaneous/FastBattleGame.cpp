@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <ranges>
 #include <thread>
@@ -423,6 +424,10 @@ std::optional<double> asst::FastBattleGame::confirm_paused()
             ran = frames_in(m_ran_until - *m_running_since, m_task.m_game_slowed ? SlowedSpeed : normal_speed());
         }
         if (m_task.m_use_game_clock) {
+            if (m_running_since) {
+                // After a step the clock stands still already, but the last tap was missed and the game ran on.
+                m_task.m_game_clock.resume(*m_running_since);
+            }
             m_task.m_game_clock.pause(m_ran_until);
         }
     }
@@ -615,6 +620,7 @@ bool asst::FastBattleGame::run_timed(int frames)
         return false;
     }
     const auto bar_before = m_bar_frame;
+    const cv::Mat before = m_clean;
     const int gap = fast::timed_gap(frames);
     const auto steps = fast::frame_step(m_pause_button, gap, Config.get_options().fast_battle.hold_ms);
     const auto ran_on = send_through_pause(steps, gap);
@@ -623,7 +629,18 @@ bool asst::FastBattleGame::run_timed(int frames)
         count_ran(expected);
         return false;
     }
-    count_by_bar(bar_before, m_clean, expected);
+    bool part_ran = true;
+    if (*ran_on > 0.0) {
+        const auto dp_before = read_dp(before);
+        const auto dp_after = read_dp(m_clean);
+        part_ran = fast::timed_part_ran(dp_before, dp_after, frames);
+        LogWarn << __FUNCTION__ << "| a pause tap was missed" << VAR(part_ran) << VAR(frames) << VAR(*ran_on)
+                << VAR(dp_before.value_or(-1)) << VAR(dp_after.value_or(-1));
+    }
+    if (!part_ran && m_task.m_use_game_clock) {
+        m_task.m_game_clock.take_back(gap);
+    }
+    count_by_bar(bar_before, m_clean, part_ran ? expected : *ran_on);
     m_after_timed = true;
     m_timed_ended = true;
     return true;
@@ -1475,6 +1492,12 @@ asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t
     count_by_bar(bar_before, screen->image, expected);
     if (result_of(*screen) == fast::TapResult::Worked) {
         m_panel = *screen;
+        if (!slowed && m_task.m_use_game_clock) {
+            // If the last pause tap was missed, the clock took the game to run on at normal speed, but the open panel
+            // slowed it.
+            const double ran_on_ms = *ran_on * 1000 / (fast::FramesPerSecond * normal_speed());
+            m_task.m_game_clock.take_back(std::llround(ran_on_ms * (1 - SlowedSpeed / normal_speed())));
+        }
         m_task.note_game_slowed(true);
         return fast::Ready::Yes;
     }

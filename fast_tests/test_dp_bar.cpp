@@ -113,10 +113,44 @@ static int test_frames_by_bar()
     return 0;
 }
 
+// A timed part after which the game had to be paused once more, so that one of its two pause taps was missed.
+static int test_timed_part_ran()
+{
+    // The first tap was missed: the game only ran until it was paused again, about half a second.
+    CHECK(!timed_part_ran(20, 20, 150));
+    CHECK(!timed_part_ran(20, 21, 150));
+    CHECK(!timed_part_ran(20, 21, 91));
+    CHECK(!timed_part_ran(20, 20, 60));
+
+    // The last tap was missed: all of it ran, and more.
+    CHECK(timed_part_ran(20, 25, 150));
+    CHECK(timed_part_ran(20, 24, 149)); // whole numbers can show one less than passed
+    CHECK(timed_part_ran(20, 21, 59));
+
+    // Too short for the DP to tell.
+    CHECK(timed_part_ran(20, 20, 30));
+    CHECK(timed_part_ran(20, 20, 5));
+
+    // A skill only adds DP.
+    CHECK(timed_part_ran(20, 33, 150));
+
+    // Nothing to go by.
+    CHECK(timed_part_ran(std::nullopt, 20, 150));
+    CHECK(timed_part_ran(20, std::nullopt, 150));
+    CHECK(timed_part_ran(99, 99, 150));
+    CHECK(timed_part_ran(98, 99, 150));
+    return 0;
+}
+
 int main()
 {
     int failed = 0;
-    for (auto test : { test_bar_frame, test_not_a_bar, test_lit_pixels, test_frames_passed, test_frames_by_bar }) {
+    for (auto test : { test_bar_frame,
+                       test_not_a_bar,
+                       test_lit_pixels,
+                       test_frames_passed,
+                       test_frames_by_bar,
+                       test_timed_part_ran }) {
         failed += test() != 0;
     }
     return failed;

@@ -303,6 +303,8 @@ struct TimedGame : FakeGame
     int ready_at = Expected;
     int panel_frames = 1; // for each tap on the operator
     int missed_taps = 0;  // the first ones open no panel
+    int lost_parts = 0;   // the first timed parts, which run but are not counted
+    int lost = 0;         // their frames
     int frame = 0;
     int stepped = 0;
     int taps = 0;
@@ -325,12 +327,19 @@ struct TimedGame : FakeGame
         return panel && frame >= ready_at ? Ready::Yes : Ready::NotYet;
     }
 
-    int frames_to_spare(size_t, int) override { return tap_missed ? 0 : timed_frames(Expected - frame, Margin); }
+    int frames_to_spare(size_t, int) override
+    {
+        return tap_missed ? 0 : timed_frames(Expected - (frame - lost), Margin);
+    }
 
     bool run_on(size_t index, int frames) override
     {
         panel = false;
         frame += frames;
+        if (lost_parts > 0) {
+            --lost_parts;
+            lost += frames;
+        }
         return FakeGame::run_on(index, frames);
     }
 
@@ -415,6 +424,44 @@ static int test_ready_later_than_expected()
     CHECK(!game.misused);
     CHECK(game.taps == 1);
     CHECK(game.acted_at == 120);
+    return 0;
+}
+
+// Where DP comes slowly, a timed part that ran can be taken for one that did not. The look after every part still finds
+// the reason, so the action is late by less than one part, and the wait still ends.
+static int test_timed_part_not_counted()
+{
+    TimedGame ready_in_it;
+    ready_in_it.ready_at = 80;
+    ready_in_it.panel_frames = 0;
+    ready_in_it.lost_parts = 1;
+    CHECK(run_timed(ready_in_it) == Outcomes { Chained });
+    CHECK(saw(ready_in_it, NoStep));
+    CHECK(ready_in_it.acted_at == 90);
+
+    TimedGame ready_later;
+    ready_later.ready_at = 91;
+    ready_later.panel_frames = 0;
+    ready_later.lost_parts = 1;
+    CHECK(run_timed(ready_later) == Outcomes { Chained });
+    CHECK(
+        saw(ready_later,
+            { "pause",
+              "can_run 0",
+              "run on 0 for 90",
+              "can_run 0",
+              "run on 0 for 90",
+              "can_run 0",
+              "paused 0",
+              "resume" }));
+    CHECK(ready_later.acted_at == 180);
+
+    TimedGame never_ready;
+    never_ready.ready_at = 1'000'000;
+    never_ready.lost_parts = 1'000'000;
+    CHECK(run_timed(never_ready) == Outcomes { FellBack });
+    CHECK(!never_ready.misused);
+    CHECK(never_ready.seen_waited.back() == MaxWaitFrames + TimedGame::Expected);
     return 0;
 }
 
@@ -1123,6 +1170,7 @@ int main()
                        test_ready_after_a_missed_tap,
                        test_ready_on_time,
                        test_ready_later_than_expected,
+                       test_timed_part_not_counted,
                        test_stop_in_a_timed_part,
                        test_run_on_is_cut_short,
                        test_wait_is_cut_short,

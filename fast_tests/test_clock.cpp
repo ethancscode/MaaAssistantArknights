@@ -76,10 +76,38 @@ static int test_no_drift()
     return 0;
 }
 
+// The game stood still during a time that was counted.
+static int test_take_back()
+{
+    GameClock clock;
+    clock.start(0);
+    clock.pause(5000);
+    clock.take_back(4000);
+    CHECK(clock.elapsed_ms(9000) == 1000);
+    clock.resume(9000);
+    CHECK(clock.elapsed_ms(9500) == 1500);
+
+    // Counted at the speed it had.
+    clock.set_speed(0.2, 9500);
+    clock.pause(14'500);
+    CHECK(clock.elapsed_ms(14'500) == 2500);
+    clock.take_back(5000);
+    CHECK(clock.elapsed_ms(14'500) == 1500);
+
+    GameClock not_started;
+    not_started.take_back(1000);
+    CHECK(not_started.elapsed_ms(5000) == 0);
+    return 0;
+}
+
 int main()
 {
-    for (auto test :
-         { test_pause_is_not_counted, test_repeats_change_nothing, test_speed, test_start_resets, test_no_drift }) {
+    for (auto test : { test_pause_is_not_counted,
+                       test_repeats_change_nothing,
+                       test_speed,
+                       test_start_resets,
+                       test_no_drift,
+                       test_take_back }) {
         if (int r = test()) {
             return r;
         }
