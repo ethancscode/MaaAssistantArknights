@@ -126,6 +126,80 @@ static int test_rate()
     return 0;
 }
 
+// The user's Saileach: 21 of 26 when she lands, and 4 more at once a few frames later. The map does not show yet that
+// her skill is ready, so no stretch may begin.
+static int test_burst_after_landing()
+{
+    for (int first_look = 0; first_look <= 30; ++first_look) {
+        for (int burst_at = 1; burst_at <= 40; ++burst_at) {
+            for (int need : { 26, 60 }) {
+                WaitEstimate estimate;
+                int next_reading = first_look;
+                for (int at = first_look; at < burst_at + 5; ++at) {
+                    if (at < next_reading) {
+                        continue;
+                    }
+                    next_reading = at + FramesPerSecond;
+                    estimate.read(need - 21 - (at >= burst_at ? 4 : 0) - at / FramesPerSecond, at);
+                    const bool may_run = points_are_steady(estimate, at);
+                    CHECK(!may_run || at >= FramesPerSecond);
+                    CHECK(!may_run || need > 26 || stretch_frames(estimate.frames_left(), false) == 0);
+                }
+            }
+        }
+    }
+
+    // Steady points are trusted as soon as it has landed and a second reading agrees.
+    WaitEstimate steady;
+    steady.read(40, 5);
+    CHECK(!points_are_steady(steady, 5.0));
+    steady.read(39, 35);
+    CHECK(points_are_steady(steady, 35.0));
+    WaitEstimate late; // the first reading of an operator that was hard to select
+    late.read(40, 31);
+    CHECK(!points_are_steady(late, 31.0));
+    late.read(39, 61);
+    CHECK(points_are_steady(late, 61.0));
+
+    // One that has long been there, or a wait for DP, needs no second reading.
+    WaitEstimate old;
+    old.read(40, 900);
+    CHECK(points_are_steady(old, 900.0) && points_are_steady(old, std::nullopt));
+
+    // More than the rate explains has just come, so more can follow.
+    old.read(36, 930);
+    CHECK(!points_are_steady(old, 930.0) && !points_are_steady(old, std::nullopt));
+    old.read(35, 960);
+    CHECK(points_are_steady(old, 960.0));
+    return 0;
+}
+
+static int test_expected_while_landing()
+{
+    CHECK(!can_run_to_expected(100, 0.0));
+    CHECK(can_run_to_expected(200, 0.0));
+    CHECK(!can_run_to_expected(117, 2.0) && can_run_to_expected(118, 2.0));
+    CHECK(can_run_to_expected(90, 2.0 + FramesPerSecond));
+    CHECK(can_run_to_expected(90, std::nullopt));
+    return 0;
+}
+
+// One wrong reading is never used.
+static int test_confirmed_reading()
+{
+    ConfirmedReading reading;
+    CHECK(!reading.read(25)); // 1/26 instead of 21/26
+    CHECK(!reading.read(5));
+    CHECK(reading.read(5) == 5);
+    CHECK(!reading.read(4));
+    CHECK(!reading.read(std::nullopt));
+    CHECK(!reading.read(4));
+    CHECK(reading.read(4) == 4);
+    // Every use needs two new ones.
+    CHECK(!reading.read(4) && reading.read(4) == 4);
+    return 0;
+}
+
 static int test_select_is_urgent()
 {
     CHECK(select_is_urgent({ .retreat = true }));
@@ -206,6 +280,9 @@ int main()
                        test_saves_time,
                        test_just_above_two_seconds,
                        test_rate,
+                       test_burst_after_landing,
+                       test_expected_while_landing,
+                       test_confirmed_reading,
                        test_select_is_urgent,
                        test_watch_stretch }) {
         failed += test() != 0;

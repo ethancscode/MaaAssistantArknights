@@ -10,6 +10,8 @@ static constexpr int SwitchFrames = 10;
 // With less than this left, frame by frame at once.
 static constexpr int WorthFrames = 3 * FramesPerSecond;
 static constexpr int ShortestStretch = FramesPerSecond / 2;
+// While an operator lands, a bright light lies where the map shows that the skill is ready.
+static constexpr int LandingFrames = FramesPerSecond;
 
 static std::optional<int> parse_number(std::string_view text)
 {
@@ -38,6 +40,11 @@ void WaitEstimate::read(int missing, double at_frames)
     static constexpr int MeasureFrames = 2 * FramesPerSecond;
 
     const Reading now { missing, at_frames };
+    const bool follows = m_last && missing <= m_last->missing;
+    const double passed = follows ? at_frames - m_last->at : 0.0;
+    m_has_second = follows && passed >= FramesPerSecond;
+    // Over a longer time it counts as the rate.
+    m_jumped = follows && passed < MeasureFrames && m_last->missing - missing > m_rate * passed / FramesPerSecond + 1;
     if (!m_last || missing > m_last->missing) {
         m_measured_from = now;
         m_rate = 1.0;
@@ -59,6 +66,32 @@ double WaitEstimate::frames_left() const
     return m_last ? std::max(0, m_last->missing - 1) * FramesPerSecond / m_rate : 0.0;
 }
 
+std::optional<int> ConfirmedReading::read(std::optional<int> number)
+{
+    if (number && number == m_first) {
+        m_first.reset();
+        return number;
+    }
+    m_first = number;
+    return std::nullopt;
+}
+
+bool points_are_steady(const WaitEstimate& estimate, std::optional<double> since_deployed)
+{
+    if (since_deployed && *since_deployed < LandingFrames) {
+        return false;
+    }
+    // Shortly after the landing, one reading does not show whether points are still arriving.
+    const bool just_landed = since_deployed && *since_deployed < 2 * LandingFrames;
+    return !estimate.jumped() && (!just_landed || estimate.has_second_reading());
+}
+
+bool can_run_to_expected(double frames_left, std::optional<double> since_deployed)
+{
+    const double landing = since_deployed ? std::max(0.0, LandingFrames - *since_deployed) : 0.0;
+    return landing == 0.0 || frames_left >= landing + WorthFrames;
+}
+
 int stretch_frames(double frames_left, bool sure)
 {
     if (frames_left < WorthFrames) {
@@ -71,9 +104,6 @@ int stretch_frames(double frames_left, bool sure)
 
 bool select_is_urgent(const SelectReason& reason)
 {
-    // While an operator lands, a bright light lies where the map shows that the skill is ready.
-    static constexpr int LandingFrames = FramesPerSecond;
-
     return reason.retreat || reason.skill_shows_ready ||
            (reason.since_deployed && *reason.since_deployed < LandingFrames);
 }

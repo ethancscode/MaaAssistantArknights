@@ -35,6 +35,12 @@ public:
     // Two readings far enough apart have shown the rate.
     bool rate_known() const { return m_rate_known; }
 
+    // The last reading came at least a second after the one before it.
+    bool has_second_reading() const { return m_has_second; }
+
+    // More points came between the last two readings than the rate explains.
+    bool jumped() const { return m_jumped; }
+
 private:
     struct Reading
     {
@@ -46,12 +52,32 @@ private:
     std::optional<Reading> m_measured_from;
     double m_rate = 1.0; // a second
     bool m_rate_known = false;
+    bool m_has_second = false;
+    bool m_jumped = false;
+};
+
+// Takes a number only if two readings in a row, from different screenshots, agree. The next use needs two new ones.
+class ConfirmedReading
+{
+public:
+    std::optional<int> read(std::optional<int> number);
+
+private:
+    std::optional<int> m_first;
 };
 
 // How many game frames to run at normal speed when frames_left are left: all but the last ExactWaitFrames and what it
 // takes to get back to waiting frame by frame. Only half as much if it is not sure that so many are left. 0 if that is
 // not worth it.
 int stretch_frames(double frames_left, bool sure);
+
+// Whether the game may run for as long as the estimate says. since_deployed is the game frames since the operator was
+// deployed whose skill is waited for, if there is one and that is known. Not while it lands: the map is watched during
+// a stretch, but does not show then that the skill is ready. Nor while more points may still be arriving at once.
+bool points_are_steady(const WaitEstimate& estimate, std::optional<double> since_deployed);
+
+// The same if the strategy tells how many frames are left. While the operator lands they must go far beyond that.
+bool can_run_to_expected(double frames_left, std::optional<double> since_deployed);
 
 struct SelectReason
 {

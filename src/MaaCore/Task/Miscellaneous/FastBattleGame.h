@@ -155,6 +155,8 @@ private:
     bool reason_shows(const battle::copilot::Action& action, const cv::Mat& image);
     // How many skill points or how much DP the action still needs, as the screen shows it now.
     std::optional<int> missing_points(const battle::copilot::Action& action);
+    // Game frames since the operator on this tile was deployed, if that is known.
+    std::optional<double> since_deployed(const Point& location) const;
     std::optional<fast::SkillPoints> read_skill_points(const cv::Mat& image) const;
     std::optional<int> read_cost(const battle::DeploymentOper& card, const cv::Mat& image) const;
     // Whether the DP has changed as the action asks for.
@@ -211,6 +213,7 @@ private:
     int m_read_points_at = 0;       // m_stepped when the missing points are to be read next
     bool m_urgent = false;          // how to select this action's operator
     fast::WaitEstimate m_estimate;  // for this action
+    fast::ConfirmedReading m_shown; // for m_estimate
 
     Screen m_seen;                  // the last look of m_pause
     cv::Mat m_kept;                 // an earlier one, to compare

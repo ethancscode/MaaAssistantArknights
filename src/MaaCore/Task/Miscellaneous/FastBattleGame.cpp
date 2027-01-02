@@ -638,26 +638,39 @@ int asst::FastBattleGame::frames_to_spare(size_t index, int waited)
         return 0; // the next try to select the operator lets the game run
     }
     const Action& action = m_task.get_combat_data().actions.at(index);
+    const auto location = action.type == ActionType::UseSkill ? m_task.find_oper_location(action) : std::nullopt;
+    const auto deployed = location ? since_deployed(*location) : std::nullopt;
     double left = 0.0;
     bool sure = true;
     if (action.fast.expect_frames) {
         left = *action.fast.expect_frames - m_times.frames();
+        if (!fast::can_run_to_expected(left, deployed)) {
+            return 0;
+        }
     }
     else {
         // The numbers change about once a second.
         if (m_stepped < m_read_points_at) {
             return 0;
         }
-        m_read_points_at = m_stepped + fast::FramesPerSecond;
-        // If the action waits for cost_changes too, it still cannot be done before it has these.
-        const auto missing = missing_points(action);
+        // If the action waits for cost_changes too, it still cannot be done before it has these. A single wrong reading
+        // could set a whole stretch, so the screen after the next step has to show the same number.
+        const auto seen = missing_points(action);
+        const auto missing = m_shown.read(seen);
+        if (missing || !seen) {
+            m_read_points_at = m_stepped + fast::FramesPerSecond;
+        }
         if (!missing) {
             return 0;
         }
         m_estimate.read(*missing, m_times.frames());
         left = m_estimate.frames_left();
         sure = m_estimate.rate_known();
-        LogInfo << __FUNCTION__ << action.name << VAR(*missing) << VAR(left) << VAR(sure);
+        const bool steady = fast::points_are_steady(m_estimate, deployed);
+        LogInfo << __FUNCTION__ << action.name << VAR(*missing) << VAR(left) << VAR(sure) << VAR(steady);
+        if (!steady) {
+            return 0;
+        }
     }
     int frames = fast::stretch_frames(left, sure);
     if (action.type == ActionType::UseSkill && action.timeout_ms >= 0) {
@@ -703,6 +716,7 @@ bool asst::FastBattleGame::run_on(size_t index, int frames)
 
     m_stepped = 0;
     m_read_points_at = 0;
+    m_shown = {};
     m_watch_panel = false;
     // This also closes the operator's panel, which would slow the game.
     if (!resume()) {
@@ -945,6 +959,12 @@ std::optional<int> asst::FastBattleGame::missing_points(const Action& action)
     return dp && *cost > *dp ? std::make_optional(*cost - *dp) : std::nullopt;
 }
 
+std::optional<double> asst::FastBattleGame::since_deployed(const Point& location) const
+{
+    const auto at = m_deployed_at.find(location);
+    return at == m_deployed_at.end() ? std::nullopt : std::make_optional(m_frames - at->second);
+}
+
 std::optional<asst::fast::SkillPoints> asst::FastBattleGame::read_skill_points(const cv::Mat& image) const
 {
     // Below the skill button as seen from above, right of the lightning. It lies there on every map, and is level.
@@ -984,6 +1004,7 @@ asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
         m_read_points_at = 0;
         m_urgent = true;
         m_estimate = {};
+        m_shown = {};
     }
     m_select_missed = false;
     if (action.fast.cost_changes != 0 && !m_dp_before) {
@@ -1056,12 +1077,9 @@ asst::fast::Ready asst::FastBattleGame::can_press(const Action& action, size_t i
         }
         m_watch_panel = m_watch_panel || long_wait;
 
-        const auto deployed = m_deployed_at.find(*location);
-        fast::SelectReason reason { .retreat = !is_skill };
-        reason.skill_shows_ready = is_skill && m_task.is_skill_ready(*location, m_clean);
-        if (deployed != m_deployed_at.end()) {
-            reason.since_deployed = m_frames - deployed->second;
-        }
+        const fast::SelectReason reason { .retreat = !is_skill,
+                                          .skill_shows_ready = is_skill && m_task.is_skill_ready(*location, m_clean),
+                                          .since_deployed = since_deployed(*location) };
         // While it is stepped, the reason can come any moment.
         m_urgent = m_stepped > 0 || fast::select_is_urgent(reason);
     }
