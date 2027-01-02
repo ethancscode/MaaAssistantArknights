@@ -208,6 +208,20 @@ static int test_select_is_urgent()
     CHECK(!select_is_urgent({ .since_deployed = 500.0 }));
     // The map does not show yet whether the skill is ready.
     CHECK(select_is_urgent({ .since_deployed = 0.0 }));
+    // Only a few frames are left after a timed part.
+    CHECK(select_is_urgent({ .after_timed = true }));
+    return 0;
+}
+
+static int test_timed_frames()
+{
+    CHECK(timed_frames(100, 10) == 90);
+    CHECK(timed_frames(14.9, 10) == 0);
+    CHECK(timed_frames(15, 10) == 5);
+    CHECK(timed_frames(300, 10) == 150);
+    CHECK(timed_frames(-3, 10) == 0);
+    CHECK(timed_frames(100, 12) == 88);
+    CHECK(timed_frames(1e18, 10) == 150);
     return 0;
 }
 
@@ -284,6 +298,7 @@ int main()
                        test_expected_while_landing,
                        test_confirmed_reading,
                        test_select_is_urgent,
+                       test_timed_frames,
                        test_watch_stretch }) {
         failed += test() != 0;
     }

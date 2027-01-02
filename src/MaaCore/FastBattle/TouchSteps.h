@@ -47,4 +47,8 @@ int gap_for_frames(int frames, double speed, int base_gap_ms);
 // The most frames whose gap fits in max_gap_ms at this speed, but at least 1. Longer steps are split, so that
 // the caller can react in between.
 int frames_within(int max_gap_ms, double speed, int base_gap_ms);
+
+// The gap for a long run of frames at speed 1, in milliseconds rounded to the nearest. It takes the true length of a
+// frame, because the spare part of a millisecond in the gap of a single step would add up to frames.
+int timed_gap(int frames);
 } // namespace asst::fast

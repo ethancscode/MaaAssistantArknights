@@ -172,10 +172,23 @@ static int test_gap_for_frames()
     return 0;
 }
 
+static int test_timed_gap()
+{
+    CHECK(timed_gap(90) == 3000);
+    CHECK(timed_gap(100) == 3333);
+    CHECK(timed_gap(5) == 167);
+    return 0;
+}
+
 int main()
 {
-    for (auto test :
-         { test_tap, test_frames_within, test_drag, test_frame_step, test_select_step, test_gap_for_frames }) {
+    for (auto test : { test_tap,
+                       test_frames_within,
+                       test_drag,
+                       test_frame_step,
+                       test_select_step,
+                       test_gap_for_frames,
+                       test_timed_gap }) {
         if (int r = test()) {
             return r;
         }

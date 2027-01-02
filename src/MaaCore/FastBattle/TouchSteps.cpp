@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "Stretch.h"
+
 namespace asst::fast
 {
 static void append_tap(std::vector<TouchStep>& steps, Pos at, int hold_ms)
@@ -90,5 +92,10 @@ int frames_within(int max_gap_ms, double speed, int base_gap_ms)
         ++frames;
     }
     return frames;
+}
+
+int timed_gap(int frames)
+{
+    return static_cast<int>(std::lround(frames * 1000.0 / FramesPerSecond));
 }
 } // namespace asst::fast

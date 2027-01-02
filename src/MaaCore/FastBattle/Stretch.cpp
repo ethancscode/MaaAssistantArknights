@@ -102,9 +102,18 @@ int stretch_frames(double frames_left, bool sure)
     return frames >= ShortestStretch ? frames : 0;
 }
 
+int timed_frames(double frames_left, int margin)
+{
+    const double frames = frames_left - margin;
+    if (frames < ShortestTimedPart) {
+        return 0;
+    }
+    return static_cast<int>(std::min<double>(frames, LongestTimedPart));
+}
+
 bool select_is_urgent(const SelectReason& reason)
 {
-    return reason.retreat || reason.skill_shows_ready ||
+    return reason.retreat || reason.skill_shows_ready || reason.after_timed ||
            (reason.since_deployed && *reason.since_deployed < LandingFrames);
 }
 

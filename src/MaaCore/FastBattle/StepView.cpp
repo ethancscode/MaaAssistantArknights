@@ -41,6 +41,15 @@ std::optional<Pos> card_view_target(Pos tile, std::optional<Pos> left, std::opti
     return Pos { x, tile.y + (to.y - from.y) * (x - tile.x) / (to.x - from.x) };
 }
 
+std::optional<size_t> card_to_tap(const std::vector<bool>& cooling)
+{
+    if (cooling.empty()) {
+        return std::nullopt;
+    }
+    const auto free = std::ranges::find(cooling, false);
+    return free == cooling.end() ? 0 : static_cast<size_t>(free - cooling.begin());
+}
+
 bool enter_step_view(ICardScreen& screen)
 {
     if (screen.card_selected()) {

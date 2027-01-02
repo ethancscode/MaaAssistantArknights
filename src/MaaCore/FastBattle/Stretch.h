@@ -71,6 +71,14 @@ private:
 // not worth it.
 int stretch_frames(double frames_left, bool sure);
 
+// A wait whose length the strategy gives is run in timed parts, each one touch command that unpauses and pauses again.
+inline constexpr int LongestTimedPart = 150; // so that the count is corrected and Stop is seen in between
+inline constexpr int ShortestTimedPart = 5;
+
+// How many frames the next timed part runs: all but margin of frames_left, which are left to be stepped. 0: step
+// instead.
+int timed_frames(double frames_left, int margin);
+
 // Whether the game may run for as long as the estimate says. since_deployed is the game frames since the operator was
 // deployed whose skill is waited for, if there is one and that is known. Not while it lands: the map is watched during
 // a stretch, but does not show then that the skill is ready. Nor while more points may still be arriving at once.
@@ -85,6 +93,7 @@ struct SelectReason
     bool skill_shows_ready = false; // on the map
     std::optional<double> since_deployed =
         std::nullopt;               // game frames, if it was deployed in this battle and that is known
+    bool after_timed = false;       // a timed part has run, so only a few frames are left
 };
 
 // Whether to select an operator with a card selected, which costs more real time but only 0 or 1 game frames, or about

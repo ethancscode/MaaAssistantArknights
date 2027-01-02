@@ -59,6 +59,14 @@ static int test_under_card_panel()
     return 0;
 }
 
+static int test_card_to_tap()
+{
+    CHECK(card_to_tap({ true, false, false }) == 1);
+    CHECK(card_to_tap({ true, true }) == 0);
+    CHECK(!card_to_tap({}));
+    return 0;
+}
+
 // Tiles of 1-7.
 static int test_card_view_target()
 {
@@ -146,6 +154,7 @@ int main()
     int failed = 0;
     for (auto test : { test_under_card_panel,
                        test_card_view_target,
+                       test_card_to_tap,
                        test_stays_selected,
                        test_card_becomes_usable,
                        test_card_moved,

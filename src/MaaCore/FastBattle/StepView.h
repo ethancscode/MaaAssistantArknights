@@ -2,7 +2,9 @@
 
 // Chooses the view in which the paused game is stepped and compared with a picture.
 // Standard library only, so fast_tests can build it without MaaCore.
+#include <cstddef>
 #include <optional>
+#include <vector>
 
 #include "TouchSteps.h"
 
@@ -16,6 +18,10 @@ bool under_card_panel(Pos at);
 // point on the part of the tile to the right of the panel. nullopt if that part is too small. left and right are the
 // centres of the neighbouring tiles, all as seen with a card selected; at the edge of the map one is missing.
 std::optional<Pos> card_view_target(Pos tile, std::optional<Pos> left, std::optional<Pos> right);
+
+// The card to tap to slow the game: the first that is not on cooldown, else the first, which slows it as well. cooling
+// tells for each hotbar card whether it is on cooldown. nullopt if there is no card.
+std::optional<size_t> card_to_tap(const std::vector<bool>& cooling);
 
 class ICardScreen
 {
