@@ -402,7 +402,7 @@ ControlFeat::Feat MaaFwAndroidNativeController::support_features() const noexcep
 {
     // 本地触控坐标即设备原生坐标，无 minitouch 式的 max_x/max_y 换算；
     // 暂停走 unit handle 按键注入，两个特性都能完整支持
-    auto feat = ControlFeat::PRECISE_SWIPE;
+    auto feat = ControlFeat::PRECISE_SWIPE | ControlFeat::TIMED_TOUCH;
     feat |= ControlFeat::SWIPE_WITH_PAUSE;
     return feat;
 }

@@ -599,7 +599,7 @@ ControlFeat::Feat Win32Controller::support_features() const noexcept
 {
     // Win32 的 touch 坐标即窗口客户区原生坐标，无 minitouch 式的 max_x/max_y 换算；
     // 暂停走底层按键注入，两个特性都能完整支持
-    return ControlFeat::PRECISE_SWIPE | ControlFeat::SWIPE_WITH_PAUSE;
+    return ControlFeat::PRECISE_SWIPE | ControlFeat::SWIPE_WITH_PAUSE | ControlFeat::TIMED_TOUCH;
 }
 
 std::pair<int, int> Win32Controller::get_screen_res() const noexcept

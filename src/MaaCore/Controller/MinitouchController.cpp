@@ -330,7 +330,7 @@ bool asst::MinitouchController::run_touch_steps(const std::vector<fast::TouchSte
 
 asst::ControlFeat::Feat asst::MinitouchController::support_features() const noexcept
 {
-    auto feat = ControlFeat::PRECISE_SWIPE;
+    auto feat = ControlFeat::PRECISE_SWIPE | ControlFeat::TIMED_TOUCH;
     if (use_swipe_with_pause()) {
         feat |= ControlFeat::SWIPE_WITH_PAUSE;
     }

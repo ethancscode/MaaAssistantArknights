@@ -153,6 +153,7 @@ using Feat = int64_t;
 constexpr Feat NONE = 0;
 constexpr Feat SWIPE_WITH_PAUSE = 1 << 0;
 constexpr Feat PRECISE_SWIPE = 1 << 1;
+constexpr Feat TIMED_TOUCH = 1 << 2; // run_touch_steps works
 
 inline bool support(Feat feat, Feat target) noexcept
 {

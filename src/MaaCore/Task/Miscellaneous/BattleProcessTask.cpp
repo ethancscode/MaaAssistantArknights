@@ -45,7 +45,14 @@ bool asst::BattleProcessTask::_run()
     // Leaves the game running on every way out from here, as Stop can come while any code has it paused.
     std::unique_ptr<FastBattleGame> fast_game;
     if (get_combat_data().fast_input) {
-        fast_game = std::make_unique<FastBattleGame>(*this);
+        if (ControlFeat::support(ctrler()->support_features(), ControlFeat::TIMED_TOUCH)) {
+            fast_game = std::make_unique<FastBattleGame>(*this);
+        }
+        else {
+            LogError << __FUNCTION__
+                     << "| fast_input needs timed touches, which this touch mode cannot send: choose minitouch in the "
+                        "connection settings. The strategy now runs the ordinary way, without advance and until";
+        }
     }
 
     if (!update_deployment(true)) {

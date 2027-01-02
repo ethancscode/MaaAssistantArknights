@@ -283,7 +283,7 @@ ControlFeat::Feat ModAvdController::support_features() const noexcept
     }
 
     // 坐标就是显示像素，不需要按 max_x/max_y 换算；暂停靠库的按键或 adb 的 press_esc
-    auto feat = ControlFeat::PRECISE_SWIPE;
+    auto feat = ControlFeat::PRECISE_SWIPE | ControlFeat::TIMED_TOUCH;
     if (m_swipe_with_pause_enabled && (use_modavd_key() || !m_adb.press_esc.empty())) {
         feat |= ControlFeat::SWIPE_WITH_PAUSE;
     }

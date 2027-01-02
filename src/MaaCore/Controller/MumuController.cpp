@@ -342,7 +342,7 @@ ControlFeat::Feat MumuController::support_features() const noexcept
 
     // nemu 的坐标就是 display 原生坐标，不像 minitouch 要按 max_x/max_y 换算，
     // 暂停也是同步下发的按键，两个特性都能完整支持
-    return ControlFeat::PRECISE_SWIPE | ControlFeat::SWIPE_WITH_PAUSE;
+    return ControlFeat::PRECISE_SWIPE | ControlFeat::SWIPE_WITH_PAUSE | ControlFeat::TIMED_TOUCH;
 }
 
 std::optional<std::string> MumuController::reconnect(const std::string& cmd, int64_t timeout, bool recv_by_socket)

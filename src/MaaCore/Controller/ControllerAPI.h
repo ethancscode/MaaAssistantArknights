@@ -87,6 +87,7 @@ public:
 
     // Runs a timed touch sequence and returns once it is over. The default sends it event by event,
     // so it needs inject_input_event, and needs WAIT_MS to block; a backend that queues waits overrides this.
+    // Where it works, support_features() includes TIMED_TOUCH.
     virtual bool run_touch_steps(const std::vector<fast::TouchStep>& steps);
 
     virtual bool press_esc() = 0;
