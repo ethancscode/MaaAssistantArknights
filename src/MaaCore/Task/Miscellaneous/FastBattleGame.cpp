@@ -671,14 +671,24 @@ void asst::FastBattleGame::note_bar(const Screen& screen)
 
 void asst::FastBattleGame::count_by_bar(std::optional<int> bar_before, const cv::Mat& image, double expected)
 {
-    const auto frames = fast::frames_by_bar(bar_before, m_bar_frame, read_dp(image), expected);
+    const auto dp = read_dp(image);
+    const auto frames = fast::frames_by_bar(bar_before, m_bar_frame, dp, expected);
     if (frames) {
         LogInfo << __FUNCTION__ << VAR(*frames) << VAR(expected);
         count_stepped(*frames);
         return;
     }
-    LogWarn << __FUNCTION__ << "| the DP bar does not fit" << VAR(bar_before.value_or(-1))
-            << VAR(m_bar_frame.value_or(-1)) << VAR(expected);
+    if (!bar_before) {
+        LogInfo << __FUNCTION__ << "| the DP bar was not read before, so the planned time counts" << VAR(expected);
+    }
+    else if (dp == fast::FullDp) {
+        LogInfo << __FUNCTION__ << "| the DP is full and its bar stands still, so the planned time counts"
+                << VAR(expected);
+    }
+    else {
+        LogWarn << __FUNCTION__ << "| the DP bar does not fit" << VAR(*bar_before) << VAR(m_bar_frame.value_or(-1))
+                << VAR(expected);
+    }
     count_ran(expected);
 }
 

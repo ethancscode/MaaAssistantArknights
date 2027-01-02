@@ -8,7 +8,6 @@
 namespace asst::fast
 {
 static constexpr int BarSteps = 30;
-static constexpr int FullDp = 99;
 
 std::optional<int> bar_frame(const Picture& picture)
 {

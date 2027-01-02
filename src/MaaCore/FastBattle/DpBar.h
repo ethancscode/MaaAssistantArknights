@@ -9,6 +9,8 @@
 // Standard library only, so fast_tests can build it without MaaCore.
 namespace asst::fast
 {
+inline constexpr int FullDp = 99; // here the bar stands still, so it tells nothing
+
 // The bar on a 1280x720 screenshot, 0 to 29. nullopt if it is not a bar.
 std::optional<int> bar_frame(const Picture& picture);
 
@@ -16,8 +18,8 @@ std::optional<int> bar_frame(const Picture& picture);
 // full or comes at another rate.
 std::optional<int> frames_passed(int before, int after, double expected);
 
-// The same for two readings that can be missing. dp is the number above the bar at the second one, if it could be read:
-// at 99 the bar stands still, so it tells nothing.
+// The same for two readings that can be missing. dp is the number above the bar at the second one, if it could be read.
+// nullopt at FullDp.
 std::optional<int>
     frames_by_bar(std::optional<int> before, std::optional<int> after, std::optional<int> dp, double expected);
 
