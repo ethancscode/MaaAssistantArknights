@@ -242,6 +242,11 @@ public class CopilotModel : CopilotBase
 
         /// <summary>
         /// Gets or sets 费用变化量条件，如果没达到就一直等待。可选，默认为 0，直接执行。
+        /// On a chained action, the DP is compared with that right after the action before it in the chain: read as soon
+        /// as that action is seen done and before the game goes on, so its own cost is already paid. The game is then
+        /// stepped until the DP is higher by at least this much, or lower if negative. DP also rises by itself, usually
+        /// by 1 a second, and through other skills, so choose a number that only the expected change reaches in time,
+        /// such as half of a refund. After 30 s of game time the rest of the chain runs the ordinary way.
         /// </summary>
         [JsonProperty("cost_changes")]
         public int CostChanges { get; set; }
@@ -399,6 +404,8 @@ public class CopilotModel : CopilotBase
 
         /// <summary>
         /// Gets or sets a value indicating whether this runs in the same pause as the action before. Needs fast_input.
+        /// It waits until its skill is ready or its card can be deployed. Of the other conditions and the delays, only
+        /// cost_changes is allowed.
         /// </summary>
         [JsonProperty("chain")]
         public bool Chain { get; set; }

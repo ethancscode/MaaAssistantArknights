@@ -39,6 +39,11 @@ CardState card_after_drag(CardState card, bool can_stay, std::optional<int> dp_b
     return paid && believed ? CardState::Gone : card;
 }
 
+bool dp_changed(int before, int now, int change)
+{
+    return change < 0 ? now <= before + change : now >= before + change;
+}
+
 bool button_worked(bool tapped, PanelEnd end)
 {
     switch (end) {

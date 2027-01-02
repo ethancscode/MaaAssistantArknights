@@ -10,6 +10,25 @@
 // Standard library only, so fast_tests can build it without MaaCore.
 namespace asst::fast
 {
+// How long an action of a chain is waited for: until its skill is ready, its card can be deployed, its operator can be
+// selected, or the DP has changed. At 30 frames a second this is 30 s, as long as most skills need.
+//
+// One frame at a time costs about 0.22 s of real time, or 0.35 s with an operator's panel open, which slows the game.
+// So that is done only for the first 2 s. Two frames at a time cost 0.12 s or 0.26 s per frame, and the action is at
+// most one frame late.
+inline constexpr int MaxWaitFrames = 900;
+inline constexpr int ExactWaitFrames = 60;
+// Skill and Retreat wait with the panel open for this long. Closing it is faster, but opening it again takes the game
+// another frame or so. All 900 frames take about 2.5 minutes like this, and would take 4 with the panel open.
+inline constexpr int PanelWaitFrames = 300;
+
+enum class Ready
+{
+    Yes,
+    NotYet, // worth looking again after a frame
+    Never,
+};
+
 // The game as the runner sees it. Every index is the action's place in the whole strategy.
 class IChainGame
 {
@@ -31,9 +50,16 @@ public:
     // Called only while paused: does the screen look like until's picture now?
     virtual bool matches(const UntilSpec& until) = 0;
 
-    // Called only while paused, right before run_paused(index). False if the action cannot be done now,
-    // for example for lack of DP.
-    virtual bool can_run(size_t index) = 0;
+    // Called only while paused, right before run_paused(index) or wait_step(). Whether the action can be done now.
+    // waited is the number of frames passed by wait_step() for this action.
+    virtual Ready can_run(size_t index, int waited) = 0;
+
+    // Called only while paused, after can_run() returned NotYet. Like step(), but keeps the view can_run() left, so
+    // that the action can follow in the same pause.
+    virtual bool wait_step(int frames) = 0;
+
+    // Called right after an action, paused or not, if the next one has cost_changes.
+    virtual void remember_dp() = 0;
 
     // Does the action and leaves the game paused. After false the same action goes to run_normal(), so false
     // must mean it did not take effect, or run_normal() must cope with whatever part of it did.

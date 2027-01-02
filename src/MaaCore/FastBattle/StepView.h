@@ -2,8 +2,14 @@
 
 // Chooses the view in which the paused game is stepped and compared with a picture.
 // Standard library only, so fast_tests can build it without MaaCore.
+#include "TouchSteps.h"
+
 namespace asst::fast
 {
+// Whether this place, as seen with a card selected, is covered by the panel about the card's operator, so that a tap
+// does not reach the map.
+bool under_card_panel(Pos at);
+
 class ICardScreen
 {
 public:

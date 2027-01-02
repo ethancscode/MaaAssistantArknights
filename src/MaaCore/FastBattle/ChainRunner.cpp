@@ -39,6 +39,31 @@ static InPause wait_until(IChainGame& game, const UntilSpec& until)
     return matched ? InPause::Done : InPause::Failed;
 }
 
+static InPause wait_until_ready(IChainGame& game, size_t index)
+{
+    for (int waited = 0;;) {
+        // Every step and look takes time, so Stop may have been pressed.
+        if (must_quit(game)) {
+            return InPause::Quit;
+        }
+        const Ready ready = game.can_run(index, waited);
+        if (must_quit(game)) {
+            return InPause::Quit;
+        }
+        if (ready == Ready::Yes) {
+            return InPause::Done;
+        }
+        if (ready == Ready::Never || waited >= MaxWaitFrames) {
+            return InPause::Failed;
+        }
+        const int frames = waited < ExactWaitFrames ? 1 : 2;
+        if (!game.wait_step(frames)) {
+            return game.in_battle() ? InPause::Failed : InPause::Quit;
+        }
+        waited += frames;
+    }
+}
+
 static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fields)
 {
     if (must_quit(game)) {
@@ -54,11 +79,10 @@ static InPause run_in_pause(IChainGame& game, size_t index, const FastFields& fi
             return result;
         }
     }
-    // Stepping takes time, so Stop may have been pressed since the check above.
-    if (must_quit(game)) {
-        return InPause::Quit;
+    if (const InPause result = wait_until_ready(game, index); result != InPause::Done) {
+        return result;
     }
-    return game.can_run(index) && game.run_paused(index) ? InPause::Done : InPause::Failed;
+    return game.run_paused(index) ? InPause::Done : InPause::Failed;
 }
 
 bool battle_goes_on(IChainGame& game)
@@ -109,6 +133,9 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
         if (result == InPause::Done) {
             outcomes[index - range.begin] = ActionOutcome::Chained;
             ++index;
+            if (index < range.end && fields[index].cost_changes != 0 && !must_quit(game)) {
+                game.remember_dp();
+            }
         }
     }
 
@@ -119,6 +146,9 @@ std::vector<ActionOutcome> run_chain(IChainGame& game, ChainRange range, const s
     for (; index < range.end && battle_goes_on(game); ++index) {
         const bool done = game.run_normal(index);
         outcomes[index - range.begin] = done ? ActionOutcome::FellBack : ActionOutcome::NotDone;
+        if (index + 1 < range.end && fields[index + 1].cost_changes != 0 && !must_quit(game)) {
+            game.remember_dp();
+        }
     }
     return outcomes;
 }

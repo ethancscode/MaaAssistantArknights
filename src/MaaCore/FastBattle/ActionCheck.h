@@ -45,6 +45,10 @@ std::optional<size_t> covered_card(const std::vector<AvatarScore>& scores);
 // left.
 CardState card_after_drag(CardState card, bool can_stay, std::optional<int> dp_before, std::optional<int> dp_after);
 
+// Whether the DP changed by at least this much: up if change is positive, down if it is negative. Unlike the ordinary
+// cost_changes, which takes a rise from below 0 to a target still below 0 for a fall.
+bool dp_changed(int before, int now, int change);
+
 // How the operator's panel closed after its skill or retreat button was tapped.
 enum class PanelEnd
 {

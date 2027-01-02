@@ -69,7 +69,8 @@ static std::optional<std::string>
             return "cannot chain to the action before, which is not a Deploy, Skill or Retreat";
         }
         if (action.has_trigger || action.has_delay) {
-            return "a chained action cannot have a trigger or delay, put it on the first action of the chain";
+            return "a chained action cannot have a delay or a trigger other than cost_changes, put it on the first "
+                   "action of the chain";
         }
     }
     if (times_itself && action.kind == FastKind::Other) {

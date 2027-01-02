@@ -63,6 +63,17 @@ static int test_dp_shows_placement()
     return 0;
 }
 
+static int test_dp_changed()
+{
+    CHECK(dp_changed(3, 7, 4) && dp_changed(3, 20, 4) && !dp_changed(3, 6, 4));
+    CHECK(dp_changed(20, 16, -4) && dp_changed(20, 2, -4) && !dp_changed(20, 17, -4));
+    // DP can be below 0.
+    CHECK(!dp_changed(-6, -6, 4) && !dp_changed(-6, -3, 4) && dp_changed(-6, -2, 4));
+    CHECK(!dp_changed(-2, 3, 10) && dp_changed(-2, 8, 10));
+    CHECK(!dp_changed(2, 2, -4) && !dp_changed(2, -1, -4) && dp_changed(2, -2, -4));
+    return 0;
+}
+
 static int test_button_worked()
 {
     CHECK(button_worked(true, PanelEnd::ClosedItself));
@@ -94,6 +105,7 @@ int main()
                        test_failed_reading_is_unknown,
                        test_covered_card,
                        test_dp_shows_placement,
+                       test_dp_changed,
                        test_button_worked,
                        test_what_to_undo }) {
         failed += test() != 0;

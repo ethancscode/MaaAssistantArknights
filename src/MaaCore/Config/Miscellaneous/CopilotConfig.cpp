@@ -589,8 +589,11 @@ std::optional<std::vector<asst::battle::copilot::Action>>
         // ————————————————————————————————————————————————————————————————
 
         fast_view.kind = fast_kind(action.type);
-        fast_view.has_trigger = action.kills != 0 || action.costs != 0 || action.cost_changes != 0 ||
-                                action.cooling >= 0 || action.elapsed_time != 0;
+        fast_view.has_trigger =
+            action.kills != 0 || action.costs != 0 || action.cooling >= 0 || action.elapsed_time != 0;
+        if (fast_view.fast.chain) {
+            fast_view.fast.cost_changes = action.cost_changes;
+        }
         fast_view.has_delay = action.pre_delay != 0 || action.post_delay != 0;
         action.fast = fast_view.fast;
 

@@ -491,7 +491,14 @@ struct ChainGame : IChainGame
 
     bool matches(const UntilSpec&) override { return true; }
 
-    bool can_run(size_t index) override { return control.clear() && static_cast<int>(index) != fails_paused; }
+    Ready can_run(size_t index, int) override
+    {
+        return control.clear() && static_cast<int>(index) != fails_paused ? Ready::Yes : Ready::Never;
+    }
+
+    bool wait_step(int) override { return false; }
+
+    void remember_dp() override {}
 
     bool run_paused(size_t index) override
     {

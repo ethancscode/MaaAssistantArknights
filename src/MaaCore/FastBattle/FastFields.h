@@ -30,6 +30,13 @@ struct FastFields
     bool chain = false; // run in the same pause as the action before
     int advance = 0;    // game frames to step before acting
     std::optional<UntilSpec> until;
+    // Chained actions only: after advance and until, steps until the DP has changed by at least this much since the
+    // action before it in the chain was done: up if positive, down if negative. 0 does not wait. The DP to compare with
+    // is read as soon as that action is seen to have worked, before the game goes on, so it already lacks what that
+    // action cost, and what it pays back counts as change. DP also rises by itself, usually by 1 a second, and through
+    // other skills: a number that only the event reaches in the time it takes, such as half of a refund, is safest.
+    // The first action of a chain has the ordinary condition, which MAA waits for before the chain.
+    int cost_changes = 0;
 
     bool operator==(const FastFields&) const = default;
 };
@@ -46,7 +53,7 @@ struct FastActionView
 {
     FastKind kind = FastKind::Other;
     FastFields fast;
-    bool has_trigger = false;
+    bool has_trigger = false; // a condition other than cost_changes
     bool has_delay = false;
 };
 

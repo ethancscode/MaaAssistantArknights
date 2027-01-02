@@ -2,6 +2,14 @@
 
 namespace asst::fast
 {
+bool under_card_panel(Pos at)
+{
+    // Measured on 1280x720, with some room. Above it, the panel is only a shadow that lets taps through.
+    static constexpr int Right = 485;
+    static constexpr int Top = 375;
+    return at.x < Right && at.y > Top;
+}
+
 bool enter_step_view(ICardScreen& screen)
 {
     if (screen.card_selected()) {

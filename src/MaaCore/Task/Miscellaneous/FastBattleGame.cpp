@@ -24,8 +24,10 @@ static constexpr int LookIntervalMs = 16;
 static constexpr int DragHoldMs = 20;
 static constexpr int VerifyTimeoutMs = 1500;
 static constexpr int MaxStepGapMs = 1000;
-static constexpr int UntilMargin = 4;    // pixels on each side that the picture may have moved
-static const std::string Stranger = "?"; // no operator has this name
+static constexpr int MaxMissedSelects = 30; // in about 20 frames an operator that was just deployed can be selected
+static constexpr int FramesPerSecond = 30;
+static constexpr int UntilMargin = 4;       // pixels on each side that the picture may have moved
+static const std::string Stranger = "?";    // no operator has this name
 
 static asst::fast::Pos to_pos(const asst::Point& point)
 {
@@ -152,6 +154,9 @@ void asst::FastBattleGame::begin_chain(fast::ChainRange range)
     m_attempt.reset();
     m_until_looks = 0;
     m_clean.release();
+    m_at_rest = false;
+    m_panel.reset();
+    m_dp_before.reset();
     // Cards from before the chain, in case BulletTime left one selected.
     m_cards = card_positions(m_task.m_cur_deployment_opers);
     m_usable_card.reset();
@@ -161,6 +166,7 @@ void asst::FastBattleGame::begin_chain(fast::ChainRange range)
 void asst::FastBattleGame::ordinary_code_ran()
 {
     m_pause.pressed_elsewhere();
+    m_at_rest = false;
     m_cards = card_positions(m_task.m_cur_deployment_opers);
 }
 
@@ -349,6 +355,7 @@ bool asst::FastBattleGame::lost_control()
 
 bool asst::FastBattleGame::send(const std::vector<fast::TouchStep>& steps)
 {
+    m_at_rest = false;
     return m_task.ctrler()->run_touch_steps(steps);
 }
 
@@ -432,24 +439,39 @@ bool asst::FastBattleGame::resume()
         m_task.m_game_clock.resume(tapped ? m_pause.last_tap_ms() : now);
     }
     m_times.resumed(tapped ? std::make_optional(m_pause.last_tap_ms()) : std::nullopt, now);
+    m_at_rest = false; // also if it was running already
     return true;
 }
 
 bool asst::FastBattleGame::clear_selection()
 {
     m_clean.release();
+    m_at_rest = false;
     return m_pause.clear();
+}
+
+bool asst::FastBattleGame::clean_screen()
+{
+    return (m_at_rest && !m_clean.empty()) || clear_selection();
 }
 
 void asst::FastBattleGame::cleared()
 {
-    m_selected_card.reset();
     if (m_attempt && m_attempt->panel == fast::PanelEnd::NotSeen) {
         m_attempt->panel = fast::PanelEnd::ClosedItself;
     }
+    accept_clean(m_seen);
+}
+
+void asst::FastBattleGame::accept_clean(const Screen& screen)
+{
+    m_selected_card.reset();
+    m_panel.reset();
     m_task.m_in_bullet_time = false;
     m_task.note_game_slowed(false);
-    m_clean = m_seen.image;
+    m_clean = screen.image;
+    m_clean_at = screen.taken_at;
+    m_at_rest = true;
 }
 
 void asst::FastBattleGame::undo()
@@ -505,7 +527,7 @@ bool asst::FastBattleGame::card_usable() const
 
 bool asst::FastBattleGame::read_cards()
 {
-    if (!clear_selection()) {
+    if (!clean_screen()) {
         return false;
     }
     read_hotbar(m_clean);
@@ -516,10 +538,15 @@ bool asst::FastBattleGame::step(int frames)
 {
     LogTraceFunction;
 
-    if (!fast::enter_step_view(*this)) {
+    if (!fast::enter_step_view(*this) || !run_frames(frames, m_selected_card.has_value())) {
         return false;
     }
-    const bool slowed = m_selected_card.has_value();
+    note_trigger(m_ran_until);
+    return true;
+}
+
+bool asst::FastBattleGame::run_frames(int frames, bool slowed)
+{
     const double speed = slowed ? SlowedSpeed : (m_task.m_in_speedup ? 2.0 : 1.0);
     m_task.note_game_slowed(slowed);
     LogInfo << __FUNCTION__ << VAR(frames) << VAR(slowed);
@@ -537,7 +564,29 @@ bool asst::FastBattleGame::step(int frames)
         }
         frames -= now;
     }
-    note_trigger(m_ran_until);
+    return true;
+}
+
+bool asst::FastBattleGame::wait_step(int frames)
+{
+    if (m_select_missed) {
+        return true; // the next try to select the operator lets the game run
+    }
+    const bool on_panel = m_panel.has_value();
+    if (!run_frames(frames, on_panel)) {
+        return false;
+    }
+    // The screenshot that showed the game paused again is enough: the camera did not move. If the picture was still
+    // from before the step, what is waited for is seen at the next look, one step late, but never too early.
+    m_panel.reset();
+    if (m_seen.view.icon == fast::PauseIcon::Paused && m_seen.view.selected == on_panel) {
+        if (on_panel) {
+            m_panel = m_seen;
+        }
+        else {
+            accept_clean(m_seen);
+        }
+    }
     return true;
 }
 
@@ -686,36 +735,121 @@ std::vector<DeploymentOper>::const_iterator asst::FastBattleGame::find_card(cons
     });
 }
 
-bool asst::FastBattleGame::can_run(size_t index)
+void asst::FastBattleGame::remember_dp()
+{
+    // In the pause, this is the screen that showed the action done.
+    if (m_at_rest && !m_clean.empty()) {
+        m_dp_before = read_dp(m_clean);
+    }
+    else {
+        const auto screen = take_screen();
+        m_dp_before = screen ? read_dp(screen->image) : std::nullopt;
+    }
+    LogInfo << __FUNCTION__ << VAR(m_dp_before.has_value()) << VAR(m_dp_before.value_or(0));
+}
+
+bool asst::FastBattleGame::dp_has_changed(const Action& action, const cv::Mat& image)
+{
+    const int change = action.fast.cost_changes;
+    if (change == 0) {
+        return true;
+    }
+    const auto now = read_dp(image);
+    return now && m_dp_before && fast::dp_changed(*m_dp_before, *now, change);
+}
+
+asst::fast::Ready asst::FastBattleGame::can_run(size_t index, int waited)
 {
     LogTraceFunction;
 
     const Action& action = m_task.get_combat_data().actions.at(index);
-    if (!clear_selection()) {
-        return false;
+    if (waited == 0) {
+        m_reason_missing = false;
+        m_watch_panel = false;
+        m_missed_selects = 0;
     }
-    const bool cards_seen = read_hotbar(m_clean);
-
-    if (action.type == ActionType::Deploy) {
-        const auto name = m_task.get_name_from_group(action.role, action.name);
-        const auto iter = find_card(name);
-        if (!cards_seen || iter == m_task.m_cur_deployment_opers.cend() || !iter->available) {
-            LogWarn << __FUNCTION__ << "| cannot be deployed now:" << name.name;
-            return false;
-        }
-        return true;
+    m_select_missed = false;
+    if (action.fast.cost_changes != 0 && !m_dp_before) {
+        LogWarn << __FUNCTION__ << "| the DP after the action before is not known" << index;
+        return fast::Ready::Never;
     }
 
+    const bool deploys = action.type == ActionType::Deploy;
+    auto ready = deploys ? can_deploy(action, waited) : can_press(action, index, waited);
+    if (ready == fast::Ready::NotYet && action.type == ActionType::UseSkill && action.timeout_ms >= 0 &&
+        waited * 1000 / FramesPerSecond >= action.timeout_ms) {
+        ready = fast::Ready::Never;
+    }
+    if (ready != fast::Ready::Yes) {
+        LogInfo << __FUNCTION__ << "| not ready" << action.name << VAR(waited) << VAR(m_missed_selects)
+                << "gives up:" << (ready == fast::Ready::Never);
+    }
+    return ready;
+}
+
+asst::fast::Ready asst::FastBattleGame::can_deploy(const Action& action, int waited)
+{
+    if (!clean_screen()) {
+        return fast::Ready::Never;
+    }
+    const auto name = m_task.get_name_from_group(action.role, action.name);
+    if (!read_hotbar(m_clean) || find_card(name) == m_task.m_cur_deployment_opers.cend()) {
+        // It can come back from the field or be hidden for a moment, but an unknown card stays unknown in the pause.
+        return waited < fast::ExactWaitFrames ? fast::Ready::NotYet : fast::Ready::Never;
+    }
+    if (!find_card(name)->available || !dp_has_changed(action, m_clean)) {
+        m_reason_missing = true;
+        return fast::Ready::NotYet;
+    }
+    if (m_reason_missing) {
+        note_trigger(m_clean_at);
+    }
+    return fast::Ready::Yes;
+}
+
+// Waits with the operator's panel open, so that no frame passes between the reason and the tap on the button.
+asst::fast::Ready asst::FastBattleGame::can_press(const Action& action, size_t index, int waited)
+{
     const auto location = m_task.find_oper_location(action);
     if (!location || !m_task.m_used_tiles.contains(*location)) {
         LogWarn << __FUNCTION__ << "| not on the field:" << action.name;
-        return false;
+        return fast::Ready::Never;
     }
-    if (action.type == ActionType::UseSkill && !m_task.is_skill_ready(*location, m_clean)) {
-        LogWarn << __FUNCTION__ << "| skill not ready:" << action.name;
-        return false;
+    const bool is_skill = action.type == ActionType::UseSkill;
+
+    // A long wait goes on with nothing selected, because that lets more time pass between two screenshots.
+    if (waited >= fast::PanelWaitFrames && !m_watch_panel) {
+        if (!clean_screen()) {
+            return fast::Ready::Never;
+        }
+        if (!dp_has_changed(action, m_clean) || (is_skill && !m_task.is_skill_ready(*location, m_clean))) {
+            m_reason_missing = true;
+            return fast::Ready::NotYet;
+        }
+        m_watch_panel = true;
+        note_trigger(m_clean_at);
+        m_reason_missing = false;
     }
-    return true;
+
+    if (!m_panel) {
+        const auto opened = open_panel(*location, index);
+        if (opened != fast::Ready::Yes) {
+            m_select_missed = opened == fast::Ready::NotYet;
+            return ++m_missed_selects < MaxMissedSelects ? opened : fast::Ready::Never;
+        }
+        m_missed_selects = 0;
+    }
+    const cv::Mat& image = m_panel->image;
+    const bool button = is_skill ? skill_button_ready(image)
+                                 : fast::shows_retreat_button(to_picture(image), to_pos(m_task.m_retreat_button_pos));
+    if (!button || !dp_has_changed(action, image)) {
+        m_reason_missing = true;
+        return fast::Ready::NotYet;
+    }
+    if (m_reason_missing) {
+        note_trigger(m_panel->taken_at);
+    }
+    return fast::Ready::Yes;
 }
 
 bool asst::FastBattleGame::run_paused(size_t index)
@@ -731,7 +865,7 @@ bool asst::FastBattleGame::run_paused(size_t index)
         done = deploy(index);
         break;
     case ActionType::UseSkill:
-        done = use_skill(index);
+        done = press_operator_button(m_task.m_skill_button_pos, index);
         break;
     case ActionType::Retreat:
         done = retreat(index);
@@ -741,6 +875,7 @@ bool asst::FastBattleGame::run_paused(size_t index)
         break;
     }
     if (done) {
+        m_dp_before.reset();    // run_normal() still needs it if this failed
         note_trigger(now_ms()); // of the action after it
     }
     else {
@@ -767,6 +902,9 @@ bool asst::FastBattleGame::run_normal(size_t index)
         break;
     case Earlier::NotDone:
         m_times.fell_back(index);
+        if (action.fast.cost_changes != 0 && !wait_normal([&] { return wait_dp_changed(action); })) {
+            break;
+        }
         if (action.type == ActionType::Deploy &&
             !wait_normal([&] { return m_task.wait_deployable(action, cv::Mat()); })) {
             break;
@@ -782,8 +920,29 @@ bool asst::FastBattleGame::run_normal(size_t index)
     if (!done) {
         LogWarn << __FUNCTION__ << "| the action was not done" << index;
     }
+    m_dp_before.reset();
     ordinary_code_ran();
     return done;
+}
+
+bool asst::FastBattleGame::wait_dp_changed(const Action& action)
+{
+    LogTraceFunction;
+
+    while (!stop_requested()) {
+        const cv::Mat image = m_task.ctrler()->get_image();
+        if (!m_task.check_in_battle(image)) {
+            return false;
+        }
+        if (!m_dp_before) {
+            m_dp_before = read_dp(image); // better late than never
+        }
+        if (dp_has_changed(action, image)) {
+            return true;
+        }
+        m_task.do_strategic_action(image);
+    }
+    return false;
 }
 
 asst::FastBattleGame::Earlier asst::FastBattleGame::check_attempt(size_t index)
@@ -884,6 +1043,7 @@ bool asst::FastBattleGame::deploy(size_t index)
         LogWarn << __FUNCTION__ << "| not placed" << oper.name << VAR(sent);
         return false;
     }
+    accept_clean(*screen);
     m_task.record_deployment(oper.role, oper.name, location);
     return true;
 }
@@ -907,37 +1067,73 @@ bool asst::FastBattleGame::select_card()
     return true;
 }
 
-// The game ignores taps on the field while paused, so it has to run for a moment. A selected card slows it.
-bool asst::FastBattleGame::select_operator(const Point& location, size_t index)
+bool asst::FastBattleGame::skill_button_ready(const cv::Mat& image) const
 {
-    if (!select_card() && !clear_selection()) {
-        return false;
+    return BattleProcessTask::is_skill_button_ready(m_task.get_top_view(image, true, m_task.m_has_multi_stages));
+}
+
+// The game ignores taps on the field while paused, so it has to run for a moment. A selected card slows it.
+asst::fast::Ready asst::FastBattleGame::open_panel(const Point& location, size_t index)
+{
+    // With a card selected the camera looks from the side, as when dragging one.
+    const auto side = m_task.m_side_tile_info.find(location);
+    const auto normal = m_task.m_normal_tile_info.find(location);
+    if (side == m_task.m_side_tile_info.cend() || normal == m_task.m_normal_tile_info.cend()) {
+        LogError << __FUNCTION__ << "| no tile" << location;
+        return fast::Ready::Never;
+    }
+    const bool covered = fast::under_card_panel(to_pos(side->second.pos));
+    if (covered ? !clean_screen() : !fast::enter_step_view(*this)) {
+        return fast::Ready::Never;
     }
     const bool slowed = m_selected_card.has_value();
     m_times.slowed(index, slowed);
     m_task.note_game_slowed(slowed);
 
-    // With a card selected the camera looks from the side, as when dragging one.
-    const auto& tiles = slowed ? m_task.m_side_tile_info : m_task.m_normal_tile_info;
-    const auto tile = tiles.find(location);
-    if (tile == tiles.cend()) {
-        LogError << __FUNCTION__ << "| no tile" << location;
-        return false;
-    }
-
+    const Point& target = slowed ? side->second.pos : normal->second.pos;
     const auto& options = Config.get_options().fast_battle;
-    const auto steps =
-        fast::select_step(m_pause_button, to_pos(tile->second.pos), options.select_gap_ms, options.hold_ms);
-    // Selecting the operator deselects the card. If it did not, the card is still raised and can be seen.
-    m_selected_card.reset();
+    const auto steps = fast::select_step(m_pause_button, to_pos(target), options.select_gap_ms, options.hold_ms);
+    m_selected_card.reset(); // selecting the operator deselects it
     const bool sent = send_through_pause(steps, options.select_gap_ms);
     m_pause.touched();
-    return sent;
+    if (!sent) {
+        return fast::Ready::Never;
+    }
+
+    // root-cause: the game itself ignores some of these taps, most often right after a retreat or when it did not get
+    // to draw a frame. Then nothing changes: no panel opens and a selected card stays selected. So look which it was,
+    // and let the caller try again. The panel takes 0.13 s to open, less than the two screenshots this waits for.
+    const auto screen =
+        wait_screen([](const Screen& s) { return s.view.icon == fast::PauseIcon::Paused; }, VerifyTimeoutMs);
+    if (!screen) {
+        return fast::Ready::Never;
+    }
+    if (screen->view.selected &&
+        (fast::shows_retreat_button(to_picture(screen->image), to_pos(m_task.m_retreat_button_pos)) ||
+         skill_button_ready(screen->image))) {
+        m_panel = *screen;
+        m_task.note_game_slowed(true);
+        return fast::Ready::Yes;
+    }
+    LogInfo << __FUNCTION__ << "| the operator was not selected" << location << VAR(slowed);
+    if (!screen->view.selected) {
+        accept_clean(*screen);
+    }
+    else if (const auto cards = find_cards(screen->image)) {
+        m_selected_card = fast::raised_card(m_cards, card_positions(*cards));
+    }
+    return fast::Ready::NotYet;
 }
 
-bool asst::FastBattleGame::press_operator_button(const Point& button, size_t index, const Point& location)
+bool asst::FastBattleGame::press_operator_button(const Point& button, size_t index)
 {
-    m_attempt = Attempt { .index = index, .location = location };
+    const auto location = m_task.find_oper_location(m_task.get_combat_data().actions.at(index));
+    if (!location || !m_panel) {
+        LogError << __FUNCTION__ << "| no panel is open" << index;
+        return false;
+    }
+    m_panel.reset();
+    m_attempt = Attempt { .index = index, .location = *location };
     m_attempt->tapped = send_action(tap(button));
     note_input(index);
     const auto closed = wait_screen(
@@ -947,49 +1143,14 @@ bool asst::FastBattleGame::press_operator_button(const Point& button, size_t ind
         LogWarn << __FUNCTION__ << "| the operator's panel is still open";
         return false;
     }
-    m_task.note_game_slowed(false);
+    accept_clean(*closed);
     return true;
-}
-
-bool asst::FastBattleGame::use_skill(size_t index)
-{
-    const Action& action = m_task.get_combat_data().actions.at(index);
-    const auto location = m_task.find_oper_location(action);
-    if (!location || !select_operator(*location, index)) {
-        return false;
-    }
-    const auto selected = wait_screen(
-        [&](const Screen& s) {
-            return s.view.icon == fast::PauseIcon::Paused && s.view.selected &&
-                   BattleProcessTask::is_skill_button_ready(
-                       m_task.get_top_view(s.image, true, m_task.m_has_multi_stages));
-        },
-        VerifyTimeoutMs);
-    if (!selected) {
-        LogWarn << __FUNCTION__ << "| no ready skill button" << action.name;
-        return false;
-    }
-    return press_operator_button(m_task.m_skill_button_pos, index, *location);
 }
 
 bool asst::FastBattleGame::retreat(size_t index)
 {
-    const Action& action = m_task.get_combat_data().actions.at(index);
-    const auto location = m_task.find_oper_location(action);
-    if (!location || !select_operator(*location, index)) {
-        return false;
-    }
-    const auto selected = wait_screen(
-        [&](const Screen& s) {
-            return s.view.icon == fast::PauseIcon::Paused && s.view.selected &&
-                   fast::shows_retreat_button(to_picture(s.image), to_pos(m_task.m_retreat_button_pos));
-        },
-        VerifyTimeoutMs);
-    if (!selected) {
-        LogWarn << __FUNCTION__ << "| no retreat button" << action.name;
-        return false;
-    }
-    if (!press_operator_button(m_task.m_retreat_button_pos, index, *location)) {
+    const auto location = m_task.find_oper_location(m_task.get_combat_data().actions.at(index));
+    if (!press_operator_button(m_task.m_retreat_button_pos, index)) {
         return false;
     }
     m_task.forget_oper_at(*location);

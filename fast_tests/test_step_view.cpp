@@ -40,6 +40,15 @@ struct FakeCards : ICardScreen
     }
 };
 
+// Places from a recorded battle, seen with a card selected.
+static int test_under_card_panel()
+{
+    CHECK(under_card_panel({ 439, 442 })); // four taps on an operator here did nothing
+    CHECK(!under_card_panel({ 358, 268 }));
+    CHECK(!under_card_panel({ 535, 435 }));
+    return 0;
+}
+
 static int test_stays_selected()
 {
     FakeCards game;
@@ -93,8 +102,12 @@ static int test_cannot_clear()
 int main()
 {
     int failed = 0;
-    for (auto test :
-         { test_stays_selected, test_card_becomes_usable, test_card_moved, test_missed_tap, test_cannot_clear }) {
+    for (auto test : { test_under_card_panel,
+                       test_stays_selected,
+                       test_card_becomes_usable,
+                       test_card_moved,
+                       test_missed_tap,
+                       test_cannot_clear }) {
         failed += test() != 0;
     }
     return failed;

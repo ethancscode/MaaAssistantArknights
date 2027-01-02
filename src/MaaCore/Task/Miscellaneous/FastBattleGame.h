@@ -53,7 +53,9 @@ public:
     virtual bool resume() override;
     virtual bool step(int frames) override;
     virtual bool matches(const fast::UntilSpec& until) override;
-    virtual bool can_run(size_t index) override;
+    virtual fast::Ready can_run(size_t index, int waited) override;
+    virtual bool wait_step(int frames) override;
+    virtual void remember_dp() override;
     virtual bool run_paused(size_t index) override;
     virtual bool run_normal(size_t index) override;
     virtual bool in_battle() override;
@@ -112,6 +114,10 @@ private:
     // Closes the direction wheel and deselects cards and operators. m_clean then holds the screen, or is empty if
     // it failed.
     bool clear_selection();
+    // The same, but does nothing if m_clean still shows the game.
+    bool clean_screen();
+    // This screen rests, with nothing selected.
+    void accept_clean(const Screen& screen);
 
     // nullopt if the hotbar could not be read.
     static std::optional<std::vector<battle::DeploymentOper>> find_cards(const cv::Mat& image);
@@ -124,11 +130,21 @@ private:
     // Updates the cards. False if there are none to be seen.
     bool read_hotbar(const cv::Mat& image);
     std::vector<battle::DeploymentOper>::const_iterator find_card(const battle::OperNameTag& name) const;
-    bool select_operator(const Point& location, size_t index);
-    bool press_operator_button(const Point& button, size_t index, const Point& location);
+    bool skill_button_ready(const cv::Mat& image) const;
+    // Lets the paused game run for that long.
+    bool run_frames(int frames, bool slowed);
+
+    fast::Ready can_deploy(const battle::copilot::Action& action, int waited);
+    fast::Ready can_press(const battle::copilot::Action& action, size_t index, int waited);
+    // Yes if the operator's panel is open now, NotYet if the game ignored the tap, Never if it cannot be tapped.
+    fast::Ready open_panel(const Point& location, size_t index);
+    // Whether the DP has changed as the action asks for.
+    bool dp_has_changed(const battle::copilot::Action& action, const cv::Mat& image);
+    // The ordinary way to wait for the same. False if the battle ended or Stop was pressed.
+    bool wait_dp_changed(const battle::copilot::Action& action);
 
     bool deploy(size_t index);
-    bool use_skill(size_t index);
+    bool press_operator_button(const Point& button, size_t index);
     bool retreat(size_t index);
 
     enum class Earlier
@@ -163,11 +179,19 @@ private:
     bool m_connection_lost = false; // reconnecting failed
     bool m_does_not_resume = false;
     std::optional<Attempt> m_attempt;
+    std::optional<int> m_dp_before; // after the action before this one
+    bool m_reason_missing = false;  // a look showed that the action had to wait
+    bool m_watch_panel = false;     // in a long wait, once the map showed the reason
+    bool m_select_missed = false;   // the last try to open a panel
+    int m_missed_selects = 0;       // in a row, for this action
     int m_until_looks = 0;          // by matches() for the current until
 
     Screen m_seen;                  // the last look of m_pause
     cv::Mat m_kept;                 // an earlier one, to compare
     cv::Mat m_clean;                // the last with nothing selected; empty if what is selected is not known
+    int64_t m_clean_at = 0;         // when it was taken
+    bool m_at_rest = false;         // m_clean still shows the game: nothing was touched since
+    std::optional<Screen> m_panel;  // the last screen with the panel of this action's operator open, if it still is
     std::vector<fast::Pos> m_cards; // every card, as last seen with nothing selected
     std::vector<battle::DeploymentOper> m_strangers; // the cards among them whose operator is not known
     std::optional<fast::Pos> m_usable_card;          // one that can be selected

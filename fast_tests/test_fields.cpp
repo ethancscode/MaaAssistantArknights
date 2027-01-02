@@ -86,6 +86,13 @@ static int test_chain_rules()
     triggered[1].has_trigger = true;
     CHECK(fails_at(validate_fast(true, triggered), 1));
 
+    // The DP change since the action before is the one thing a chained action can wait for.
+    auto waits_for_dp = views({ false, true, true });
+    waits_for_dp[1].fast.cost_changes = 4;
+    waits_for_dp[2].kind = FastKind::Retreat;
+    waits_for_dp[2].fast.cost_changes = -10;
+    CHECK(!validate_fast(true, waits_for_dp));
+
     auto delayed = views({ false, true });
     delayed[1].has_delay = true;
     CHECK(fails_at(validate_fast(true, delayed), 1));

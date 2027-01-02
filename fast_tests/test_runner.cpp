@@ -31,6 +31,9 @@ struct FakeGame : IChainGame
     When end_on;             // the battle ends during this call
     When lose_on;            // the connection is lost for good during this call
     int match_on = 1;        // the first matches() that returns true
+    size_t ready_index = 0;  // this action is ready
+    int ready_on = 1;        // only at this can_run()
+    std::vector<int> seen_waited;
     bool paused = false;
     bool stopped = false;
     bool over = false;
@@ -63,7 +66,19 @@ struct FakeGame : IChainGame
         return count("matches") >= match_on;
     }
 
-    bool can_run(size_t index) override { return in_pause(true, "can_run " + std::to_string(index)); }
+    Ready can_run(size_t index, int waited) override
+    {
+        const std::string call = "can_run " + std::to_string(index);
+        seen_waited.push_back(waited);
+        if (!in_pause(true, call)) {
+            return Ready::Never;
+        }
+        return index == ready_index && count(call) < ready_on ? Ready::NotYet : Ready::Yes;
+    }
+
+    bool wait_step(int frames) override { return in_pause(true, "wait " + std::to_string(frames)); }
+
+    void remember_dp() override { record("dp"); }
 
     bool run_paused(size_t index) override { return in_pause(true, "paused " + std::to_string(index)); }
 
@@ -171,6 +186,126 @@ static int test_advance_then_until()
     FakeGame already;
     CHECK(run(already, fields) == Outcomes { Chained });
     CHECK(saw(already, { "pause", "matches", "can_run 0", "paused 0", "resume" }));
+    return 0;
+}
+
+// The game is stepped frame by frame until the action can be done.
+static int test_waits_until_ready()
+{
+    FakeGame game;
+    game.ready_index = 1;
+    game.ready_on = 3;
+    CHECK(run(game, plain(2)) == Outcomes { Chained, Chained });
+    CHECK(
+        saw(game,
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "can_run 1",
+              "wait 1",
+              "can_run 1",
+              "wait 1",
+              "can_run 1",
+              "paused 1",
+              "resume" }));
+    CHECK(game.seen_waited == std::vector<int> { 0, 0, 1, 2 });
+    return 0;
+}
+
+// A long wait goes on in steps of two frames, and ends.
+static int test_wait_has_a_limit()
+{
+    FakeGame game;
+    game.ready_on = 1'000'000;
+    CHECK(run(game, plain(2)) == Outcomes { FellBack, FellBack });
+    CHECK(!game.misused && !game.paused);
+    CHECK(game.seen_waited.back() == 900);
+    for (size_t i = 1; i < game.seen_waited.size(); ++i) {
+        CHECK(game.seen_waited[i] - game.seen_waited[i - 1] == (game.seen_waited[i] <= ExactWaitFrames ? 1 : 2));
+    }
+    CHECK(Calls(game.calls.end() - 4, game.calls.end()) == Calls { "can_run 0", "resume", "normal 0", "normal 1" });
+    return 0;
+}
+
+static int test_wait_is_cut_short()
+{
+    const auto waiting = [] {
+        FakeGame game;
+        game.ready_on = 1'000'000;
+        return game;
+    };
+    const Calls until_second_step { "pause", "can_run 0", "wait 1", "can_run 0", "wait 1", "resume" };
+
+    FakeGame stopped = waiting();
+    stopped.stop_on = { "wait 1", 2 };
+    CHECK(run(stopped, plain(2)) == Outcomes { NotRun, NotRun });
+    CHECK(saw(stopped, until_second_step));
+
+    FakeGame ended = waiting();
+    ended.end_on = { "wait 1", 2 };
+    CHECK(run(ended, plain(2)) == Outcomes { NotRun, NotRun });
+    CHECK(saw(ended, until_second_step));
+
+    FakeGame lost = waiting();
+    lost.lose_on = { "wait 1", 2 };
+    CHECK(run(lost, plain(2)) == Outcomes { NotRun, NotRun });
+    CHECK(saw(lost, until_second_step));
+
+    // Stop during the look, which can take a while.
+    FakeGame looking = waiting();
+    looking.stop_on = { "can_run 0" };
+    CHECK(run(looking, plain(2)) == Outcomes { NotRun, NotRun });
+    CHECK(saw(looking, { "pause", "can_run 0", "resume" }));
+
+    FakeGame failed = waiting();
+    failed.fails = { { "wait 1", 2 } };
+    CHECK(run(failed, plain(1)) == Outcomes { FellBack });
+    CHECK(saw(failed, { "pause", "can_run 0", "wait 1", "can_run 0", "wait 1", "resume", "normal 0" }));
+    return 0;
+}
+
+// The DP to compare with is read right after the action before, whichever way that was done, and before any step.
+static int test_when_dp_is_read()
+{
+    auto fields = plain(4);
+    fields[1].cost_changes = 4;
+    fields[1].advance = 2;
+    fields[3].cost_changes = -3;
+    FakeGame game;
+    CHECK(run(game, fields) == Outcomes { Chained, Chained, Chained, Chained });
+    CHECK(
+        saw(game,
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "dp",
+              "step 2",
+              "can_run 1",
+              "paused 1",
+              "can_run 2",
+              "paused 2",
+              "dp",
+              "can_run 3",
+              "paused 3",
+              "resume" }));
+
+    // The action that failed is compared with the DP read in the pause.
+    FakeGame fallback;
+    fallback.fails = { { "can_run 1" } };
+    CHECK(run(fallback, fields) == Outcomes { Chained, FellBack, FellBack, FellBack });
+    CHECK(
+        saw(fallback,
+            { "pause",
+              "can_run 0",
+              "paused 0",
+              "dp",
+              "step 2",
+              "can_run 1",
+              "resume",
+              "normal 1",
+              "normal 2",
+              "dp",
+              "normal 3" }));
     return 0;
 }
 
@@ -632,6 +767,10 @@ int main()
 {
     for (auto test : { test_three_actions_one_pause,
                        test_advance_then_until,
+                       test_waits_until_ready,
+                       test_wait_has_a_limit,
+                       test_wait_is_cut_short,
+                       test_when_dp_is_read,
                        test_range_inside_strategy,
                        test_empty_range,
                        test_until_gives_up,
